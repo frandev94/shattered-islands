@@ -2,6 +2,17 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.10] - 2026-11-28
+
+### 🚀 Features
+
+- *(profiles)* Ignore list for processes and window classes
+- *(gui)* Edit the ignore list in the panel
+
+### 🧪 Testing
+
+- *(e2e)* Cover the ignore list
+
 ## [0.2.9] - 2026-11-28
 
 ### 🐛 Bug Fixes
