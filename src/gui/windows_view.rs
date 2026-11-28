@@ -42,8 +42,9 @@ const SEARCH_W: gpui_kit::Pixels = px(280.);
 
 // ------------------------------------------------------------------ pure logic
 
-/// Rows for the list: visible, titled, non-excluded windows (`show_all` keeps everything) that
-/// match `query` (process or title) and, with `only_managed`, are managed.
+/// Rows for the list: visible, titled windows (`show_all` keeps everything) that match `query`
+/// (process or title) and, with `only_managed`, are managed. The resident already omits ignored
+/// windows unless asked, so a managed-and-ignored one stays listed and can be restored.
 pub fn visible_windows<'a>(
     all: &'a [WindowInfo],
     show_all: bool,
@@ -52,10 +53,7 @@ pub fn visible_windows<'a>(
 ) -> Vec<&'a WindowInfo> {
     all.iter()
         .filter(|w| {
-            (show_all
-                || (w.visible
-                    && !w.title.trim().is_empty()
-                    && !crate::profiles::is_excluded(&w.process)))
+            (show_all || (w.visible && !w.title.trim().is_empty()))
                 && (!only_managed || w.managed)
                 && window_matches(query, &w.process, &w.title)
         })
@@ -154,6 +152,7 @@ pub struct RowModel {
     pub maximized: bool,
     pub minimized: bool,
     pub elevated: bool,
+    pub ignored: bool,
     pub fights_back: bool,
     pub can_apply: bool,
     pub can_place: bool,
@@ -174,16 +173,17 @@ pub fn row_model(w: &WindowInfo, fights_back: bool) -> RowModel {
             i18n::t("windows.row.unmanaged").into_owned()
         },
         island: w.island.clone(),
+        ignored: w.ignored,
         dpi: dpi_label(w.dpi),
         awareness: awareness_label(w.dpi_awareness),
         maximized: w.maximized,
         minimized: w.minimized,
         elevated,
         fights_back,
-        can_apply: !elevated,
-        can_place: !elevated,
+        can_apply: !elevated && !w.ignored,
+        can_place: !elevated && !w.ignored,
         can_restore: w.managed && !elevated,
-        can_diagnose: !elevated,
+        can_diagnose: !elevated && !w.ignored,
     }
 }
 
@@ -312,7 +312,8 @@ pub fn fights_back_hwnd(r: &ActionResult) -> Option<isize> {
 type Loaded = (Vec<WindowInfo>, Vec<String>);
 
 fn load(c: &mut Client, include_hidden: bool) -> Result<Reply<Loaded>, CallError> {
-    let params = json!({ "include_hidden": include_hidden });
+    // "Show all" also lists ignored windows (marked with a badge); the default hides them.
+    let params = json!({ "include_hidden": include_hidden, "include_ignored": include_hidden });
     let windows = match get::<ListWindowsResult>(c, "list_windows", params)? {
         Reply::Ok(w) => w.windows,
         Reply::Remote(b) => return Ok(Reply::Remote(b)),
@@ -643,6 +644,12 @@ impl WindowsView {
                     BadgeKind::Neutral
                 },
             ));
+        if r.ignored {
+            badges = badges.child(badge(
+                i18n::t("windows.row.ignored").into_owned(),
+                BadgeKind::Neutral,
+            ));
+        }
         if let Some(i) = &r.island {
             badges = badges.child(badge(
                 i18n::tf("windows.row.island", &[("island", i)]),
@@ -974,22 +981,16 @@ mod tests {
     }
 
     #[test]
-    fn default_filter_hides_hidden_untitled_and_excluded() {
+    fn default_filter_hides_hidden_and_untitled() {
         let mut hidden = win(1, "a.exe", "A");
         hidden.visible = false;
-        let all = vec![
-            hidden,
-            win(2, "b.exe", "   "),
-            win(3, "explorer.exe", "Escritorio"),
-            win(4, "c.exe", "C"),
-        ];
+        let all = vec![hidden, win(2, "b.exe", "   "), win(4, "c.exe", "C")];
         let got: Vec<isize> = visible_windows(&all, false, "", false)
             .iter()
             .map(|w| w.hwnd)
             .collect();
-        assert!(got.contains(&4));
-        assert!(!got.contains(&1) && !got.contains(&2));
-        assert_eq!(visible_windows(&all, true, "", false).len(), 4);
+        assert_eq!(got, vec![4]);
+        assert_eq!(visible_windows(&all, true, "", false).len(), 3);
     }
 
     #[test]
@@ -1135,6 +1136,28 @@ mod tests {
     }
 
     #[test]
+    fn ignored_row_has_a_badge_and_no_apply_place_or_diagnose() {
+        let _g = i18n::scoped_locale(Locale::En);
+        let mut w = win(1, "g.exe", "Game");
+        w.ignored = true;
+        let r = row_model(&w, false);
+        assert!(r.ignored);
+        assert!(!r.can_apply && !r.can_place && !r.can_diagnose);
+        w.managed = true; // managed and ignored: restore stays possible
+        assert!(row_model(&w, false).can_restore);
+        assert!(!row_model(&win(2, "g.exe", "Game"), false).ignored);
+    }
+
+    #[test]
+    fn ignored_windows_are_listed_not_filtered_by_the_panel() {
+        let mut w = win(1, "explorer.exe", "Escritorio");
+        w.ignored = true;
+        w.managed = true;
+        let all = vec![w];
+        assert_eq!(visible_windows(&all, false, "", false).len(), 1);
+    }
+
+    #[test]
     fn warnings_in_plain_english() {
         let _g = i18n::scoped_locale(Locale::En);
         assert_eq!(
@@ -1174,7 +1197,7 @@ mod tests {
             "Already in place"
         );
         a.reason = Some("excluded".into());
-        assert_eq!(describe(&ActionResult::Place(a)).text, "Excluded process");
+        assert_eq!(describe(&ActionResult::Place(a)).text, "On the ignore list");
 
         let w = applied(vec![
             warn("size_forced", json!({"w": 1, "h": 2})),

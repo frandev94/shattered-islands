@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use super::ignore_list::{IgnoreList, Saved, entry_label};
 use super::theme::{
     BadgeKind, HIT, R_SM, SP_1, SP_2, SP_3, SP_4, SP_6, TEXT_MD, TEXT_SM, accent, badge, card,
     danger, empty_state, primary_button, raised, secondary_button, section_header, tabular, text,
@@ -29,7 +30,7 @@ use crate::ipc::{
 };
 use crate::islands::{Layout, Size, canonical_ref, merged_layouts};
 use crate::profiles::{
-    MonitorChoice, Profile, ProfileKey, Warning, find, is_excluded, title_regex_ok,
+    IgnoreEntry, MonitorChoice, Profile, ProfileKey, Warning, find, is_excluded, title_regex_ok,
 };
 use crate::window_state::Offsets;
 
@@ -506,6 +507,18 @@ pub fn warning_text(w: &Warning) -> String {
             "profiles.warning.duplicate_profile",
             &[("process", &process)],
         ),
+        "bad_ignore_entry" => i18n::t("profiles.warning.bad_ignore_entry").into_owned(),
+        "duplicate_ignore" => {
+            let e = w
+                .data
+                .get("ignore")
+                .and_then(|v| serde_json::from_value::<IgnoreEntry>(v.clone()).ok())
+                .unwrap_or_default();
+            i18n::tf(
+                "profiles.warning.duplicate_ignore",
+                &[("entry", &entry_label(&e))],
+            )
+        }
         other => i18n::tf("profiles.warning.unknown", &[("code", &other)]),
     }
 }
@@ -748,6 +761,7 @@ struct Data {
     path: String,
     revision: String,
     profiles: Vec<Profile>,
+    ignore: Vec<IgnoreEntry>,
     warnings: Vec<Warning>,
     /// Built-in presets plus the saved layouts: what a profile's island ref resolves against.
     layouts: Vec<Layout>,
@@ -787,6 +801,7 @@ fn load(c: &mut crate::ipc::pipe::Client) -> Result<Reply<Data>, CallError> {
         path: gp.path,
         revision: gp.revision,
         profiles: gp.profiles,
+        ignore: gp.ignore,
         warnings: gp.warnings,
         layouts: merged_layouts(&gp.layouts),
         islands,
@@ -929,6 +944,9 @@ pub struct ProfilesView {
     last_render: Instant,
     /// Language the editor placeholders were last set for.
     locale: Locale,
+    /// The "Ignored windows" card at the end of the view.
+    ignore: Entity<IgnoreList>,
+    ignore_sub: Option<Subscription>,
 }
 
 fn new_input(
@@ -952,7 +970,8 @@ fn new_input(
 }
 
 impl ProfilesView {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ignore = cx.new(|cx| IgnoreList::new(window, cx));
         let mut v = Self {
             data: None,
             error: None,
@@ -969,7 +988,10 @@ impl ProfilesView {
             confirm_delete: None,
             last_render: Instant::now(),
             locale: i18n::locale(),
+            ignore,
+            ignore_sub: None,
         };
+        v.ignore_sub = Some(cx.subscribe(&v.ignore, |t, _, _: &Saved, cx| t.refresh(cx)));
         v.refresh(cx);
         // Poll every 5 s, only while the view is on screen and there is no draft to protect.
         cx.spawn(async move |this, cx| {
@@ -1096,6 +1118,8 @@ impl ProfilesView {
                         }
                     }
                 }
+                self.ignore
+                    .update(cx, |l, cx| l.set_entries(d.ignore.clone(), cx));
                 self.data = Some(d);
             }
             Ok(Reply::Remote(b)) => {
@@ -1491,6 +1515,11 @@ impl Render for ProfilesView {
             }
             Some(_) => body = body.child(self.list_card(cx)),
         }
+        // Locked while a profile form is open, a save runs, the file is read-only or unloaded:
+        // its own writes never cross a form's merge.
+        let locked = self.read_only || self.saving || editing || self.data.is_none();
+        self.ignore.update(cx, |l, _| l.locked = locked);
+        body = body.child(self.ignore.clone());
         // Old data stays visible but dimmed when the last refresh failed.
         let dim = self.error.is_some() && self.data.is_some();
         div()
@@ -3304,6 +3333,7 @@ mod tests {
             layouts: Vec::new(),
             islands: Vec::new(),
             monitors: Vec::new(),
+            ignore: Vec::new(),
             processes: Vec::new(),
         }))
     }
@@ -3392,6 +3422,7 @@ mod tests {
             layouts: Vec::new(),
             islands: Vec::new(),
             monitors: Vec::new(),
+            ignore: Vec::new(),
             processes: Vec::new(),
         }))
     }
@@ -3510,6 +3541,7 @@ mod tests {
             layouts: Vec::new(),
             islands: Vec::new(),
             monitors: Vec::new(),
+            ignore: Vec::new(),
             processes: Vec::new(),
         };
         cx.update(|_, app| view.update(app, |v, cx| v.apply_load(Ok(Reply::Ok(data)), cx)));
@@ -3544,6 +3576,7 @@ mod tests {
             layouts: Vec::new(),
             islands: Vec::new(),
             monitors: Vec::new(),
+            ignore: Vec::new(),
             processes: Vec::new(),
         };
         cx.update(|_, app| view.update(app, |v, cx| v.apply_load(Ok(Reply::Ok(data)), cx)));
@@ -3567,6 +3600,148 @@ mod tests {
         click(&mut cx, "rule-regex");
         let kind = cx.update(|_, app| view.read(app).editor.as_ref().map(|e| e.rule_kind));
         assert_eq!(kind, Some(RuleKind::Regex));
+    }
+
+    /// `loaded`-like data with these ignore entries and no profiles.
+    fn loaded_ignore(entries: &[(&str, &str)]) -> Result<Reply<Data>, String> {
+        let entry = |(p, c): &(&str, &str)| IgnoreEntry {
+            process: (!p.is_empty()).then(|| (*p).to_owned()),
+            class: (!c.is_empty()).then(|| (*c).to_owned()),
+            ..Default::default()
+        };
+        Ok(Reply::Ok(Data {
+            path: "profiles.json".into(),
+            revision: "r1".into(),
+            profiles: Vec::new(),
+            ignore: entries.iter().map(entry).collect(),
+            warnings: Vec::new(),
+            layouts: Vec::new(),
+            islands: Vec::new(),
+            monitors: Vec::new(),
+            processes: Vec::new(),
+        }))
+    }
+
+    /// An ignore card loaded with `entries` (even with no profiles).
+    fn with_ignore(
+        cx: &mut TestAppContext,
+        entries: &[(&str, &str)],
+    ) -> (VisualTestContext, Entity<ProfilesView>) {
+        let (mut cx, view) = open_view(cx);
+        cx.run_until_parked(); // the first refresh fails: tests never reach a resident
+        cx.update(|_, app| view.update(app, |v, cx| v.apply_load(loaded_ignore(entries), cx)));
+        (cx, view)
+    }
+
+    /// Type `process` and `class` into the ignore card's inputs.
+    fn type_ignore(
+        cx: &mut VisualTestContext,
+        view: &Entity<ProfilesView>,
+        process: &str,
+        class: &str,
+    ) {
+        cx.update(|w, app| {
+            let list = view.read(app).ignore.clone();
+            let (p, c) = (list.read(app).process.clone(), list.read(app).class.clone());
+            p.update(app, |s, cx| s.set_value(process.to_owned(), w, cx));
+            c.update(app, |s, cx| s.set_value(class.to_owned(), w, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_ignore_card_paints_a_row_per_entry_even_without_profiles(cx: &mut TestAppContext) {
+        let (mut cx, _view) = with_ignore(cx, &[("game.exe", ""), ("", "CEF-OSC-WIDGET")]);
+        assert!(element(&mut cx, "ignore-row-0").is_some_and(|e| e.visible()));
+        assert!(element(&mut cx, "ignore-row-1").is_some_and(|e| e.visible()));
+        assert!(element(&mut cx, "ignore-row-2").is_none());
+        assert!(element(&mut cx, "ignore-add").is_some_and(|e| e.visible()));
+    }
+
+    #[gpui_kit::test]
+    fn adding_with_both_fields_empty_shows_the_inline_error(cx: &mut TestAppContext) {
+        let (mut cx, _view) = with_ignore(cx, &[]);
+        assert!(element(&mut cx, "ignore-error").is_none());
+        click(&mut cx, "ignore-add");
+        assert!(element(&mut cx, "ignore-error").is_some_and(|e| e.visible()));
+        assert!(
+            element(&mut cx, "ignore-call-error").is_none(),
+            "nothing was sent"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn adding_a_duplicate_shows_the_inline_error_and_sends_nothing(cx: &mut TestAppContext) {
+        let (mut cx, view) = with_ignore(cx, &[("game.exe", "")]);
+        type_ignore(&mut cx, &view, "GAME.exe", "");
+        click(&mut cx, "ignore-add");
+        assert!(element(&mut cx, "ignore-error").is_some_and(|e| e.visible()));
+        assert!(element(&mut cx, "ignore-call-error").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_valid_add_goes_out_and_a_failure_keeps_what_was_typed(cx: &mut TestAppContext) {
+        let (mut cx, view) = with_ignore(cx, &[]);
+        type_ignore(&mut cx, &view, "new.exe", "Cls");
+        click(&mut cx, "ignore-add");
+        cx.run_until_parked();
+        // Tests have no resident: the call fails as "unreachable" and the banner says so.
+        assert!(element(&mut cx, "ignore-error").is_none());
+        assert!(element(&mut cx, "ignore-call-error").is_some_and(|e| e.visible()));
+        let (p, c) = cx.update(|_, app| {
+            let l = view.read(app).ignore.read(app);
+            (
+                l.process.read(app).value().to_string(),
+                l.class.read(app).value().to_string(),
+            )
+        });
+        assert_eq!((p.as_str(), c.as_str()), ("new.exe", "Cls"));
+    }
+
+    #[gpui_kit::test]
+    fn removing_an_entry_goes_out_and_a_failure_is_shown(cx: &mut TestAppContext) {
+        let (mut cx, _view) = with_ignore(cx, &[("game.exe", "")]);
+        click(&mut cx, "ignore-remove-0");
+        cx.run_until_parked();
+        assert!(element(&mut cx, "ignore-call-error").is_some_and(|e| e.visible()));
+        // the entry stays until the resident confirms it
+        assert!(element(&mut cx, "ignore-row-0").is_some_and(|e| e.visible()));
+    }
+
+    #[gpui_kit::test]
+    fn the_ignore_card_is_off_while_a_profile_form_is_open(cx: &mut TestAppContext) {
+        let (mut cx, _view) = with_ignore(cx, &[("game.exe", "")]);
+        click(&mut cx, "new-profile");
+        // Disabled buttons ignore clicks: no error, no call.
+        click(&mut cx, "ignore-add");
+        click(&mut cx, "ignore-remove-0");
+        cx.run_until_parked();
+        assert!(element(&mut cx, "ignore-error").is_none());
+        assert!(element(&mut cx, "ignore-call-error").is_none());
+    }
+
+    #[test]
+    fn warning_text_for_the_ignore_codes() {
+        let _g = i18n::scoped_locale(Locale::En);
+        let w = |code: &str, data: Value| Warning {
+            code: code.into(),
+            data,
+        };
+        assert!(
+            warning_text(&w("bad_ignore_entry", json!({"ignore": {}}))).contains("never matches")
+        );
+        assert_eq!(
+            warning_text(&w(
+                "duplicate_ignore",
+                json!({"ignore": {"process": "g.exe", "class": "X"}})
+            )),
+            "Ignore list: g.exe · class X is listed more than once."
+        );
+        i18n::set_locale(Locale::Es);
+        let es = warning_text(&w("duplicate_ignore", json!({"ignore": {"class": "X"}})));
+        assert!(
+            es.starts_with("Lista de ignorados: clase X aparece"),
+            "{es}"
+        );
     }
 
     // ---------------------------------------------------------- properties
