@@ -28,6 +28,8 @@ What is measured in each test:
 | Total War: Warhammer III | Warscape | prototype v0.1 | 2026-11-25 | ❌ | The game reverts style and size; cause in `preferences.script.txt` |
 | Phoenix Wright: Ace Attorney Trilogy | Unity | `3ecb3c9` | 2026-11-25 | ⚠️ | Removes the frame; Unity forces 1280x720 and repositions |
 
+These results come from an earlier build, before islands and the panel, tested on 2026-11-25 on one 5120x1440 physical monitor at 125% scale. Not tested: multiple monitors and windows of elevated processes.
+
 ## Engines
 
 ### Native Win32
@@ -190,7 +192,7 @@ An application that does not react to our changes; the baseline for exact restor
 
 ## Test program `testwin`
 
-`examples/testwin.rs` is a fake window that imitates game behaviors. Usage: `testwin [--preset warscape|unity|unity-popup|notepad] [--style frame|fixed|popup] [--revert-style MS] [--force-size MS] [--reposition keep|center-on-request|offset:X,Y|game-unity] [--late-frame MS] [--dpi aware|unaware] [--client WxH] [--pos X,Y] [--delay MS] [--title TEXT] [--log PATH]`. The old `--mode` names still work.
+`examples/testwin.rs` is a fake window that imitates game behaviors. The flags and the presets are listed in [`CONTRIBUTING.md`](../CONTRIBUTING.md#test-program-testwin).
 
 Fidelity of the presets (physical pixels, monitor 5120x1440 at 125%, validated 2026-11-25):
 
@@ -203,7 +205,7 @@ Fidelity of the presets (physical pixels, monitor 5120x1440 at 125%, validated 2
 
 The restore was exact in all runs of the app.
 
-The previous matrix of 6 modes (12 scenarios) was done with the earlier version, in virtualized pixels; its figures do not apply to this table.
+The previous matrix of 6 modes (12 scenarios, immediate and with a 1500 ms delay) was done with the earlier version, in virtualized pixels, and the restore was exact in all of them; its figures do not apply to this table.
 
 ## Contributing a result
 

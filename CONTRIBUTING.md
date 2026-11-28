@@ -8,6 +8,8 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first (processes, modules, invariants) a
 Windows, x86_64 MSVC. `rust-toolchain.toml` pins the channel (`1.100.0`) with `rustfmt` and `clippy`; rustup
 installs it on first use. The crate is Rust 2024 edition.
 
+The Windows manifest (asInvoker, PerMonitorV2, Common Controls and SegmentHeap) is provided by `gpui-pre` through `gpui-kit`; the project has no `build.rs` or `app.manifest` of its own, because a second one collides with the embedded resource at link time.
+
 ## Commands
 
 ```text
@@ -28,6 +30,8 @@ does), and do not touch the keyboard or mouse while they run. Each case gets its
 (`BORDERLESS_SHATTER_INSTANCE`), and its child processes get a temporary `APPDATA` and `LOCALAPPDATA` under
 `target\e2e-tmp`. The `--ignored` `ipc::pipe` test opens no window, but it binds the real pipe name, so close any
 running resident before it. The tiers and what each needs are listed in `AGENTS.md`, "Testing & QA".
+
+Build notes: the release executable is `target\release\borderless-shatter.exe`, about 18 MB because of the GUI. A clean release build takes about 5 min and a debug build about 1.5 min (GPUI). Use the release build for everyday work: it is a Windows-subsystem program. The debug build is a console program and opens a console window.
 
 Before a PR: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and
 `cargo deny check licenses` must pass; these are the checks CI runs (`.github/workflows/test.yml`). That workflow
@@ -85,6 +89,38 @@ Checklist:
   `borderless-shatter.exe` PIDs are the recorded ones, `target\e2e-tmp` is empty or absent, and
   `%APPDATA%\BorderlessShatter` is still absent or its hashes are unchanged.
 
+## Test program (`testwin`)
+
+`testwin` (`examples/testwin.rs`) is a fake window that reproduces how games defend themselves when a tool removes their frame or changes their size. It lets you test the app without depending on a specific game.
+
+```
+cargo run --example testwin -- --preset warscape
+cargo run --example testwin -- --preset unity --log testwin.log
+cargo run --example testwin -- --style fixed --revert-style 8 --force-size 2 --reposition keep --dpi unaware --client 1920x1080
+```
+
+Presets (measured on real games; fidelity of each preset in [`docs/GAMES.md`](docs/GAMES.md#test-program-testwin)):
+
+| Preset | Reproduces |
+|---|---|
+| `notepad` | Cooperative application: accepts the change without reacting (`--style frame --dpi aware`) |
+| `warscape` | Total War: WARHAMMER III: restores the frame in ~8 ms and forces its size in ~2 ms |
+| `unity` | Phoenix Wright (Unity, windowed): removes the style without restoring it and forces 1280x720 at ~60 ms |
+| `unity-popup` | Phoenix Wright with `-popupwindow` (no frame): returns to 1280x720 in less than 20 ms |
+
+Flags, as they appear in the code:
+
+- `--preset NAME` and `--mode NAME`: expand a preset or an old mode; flags that come after override them.
+- `--style frame|fixed|popup` (default `frame`).
+- `--revert-style MS`: restores the style after MS milliseconds.
+- `--force-size MS`: forces the size after MS milliseconds.
+- `--reposition keep|center-on-request|offset:X,Y|game-unity` (default `keep`).
+- `--late-frame MS`: restores the frame after MS milliseconds.
+- `--dpi aware|unaware` (default `aware`). With `unaware`, Windows virtualizes the window: 1920x1080 appears as 2400x1350 physical pixels at 125%.
+- `--client WxH` (default 1280x720, in the window's DPI space), `--pos X,Y` (default 100,100), `--delay MS` (default 1500; only used by `late-frame`), `--title TEXT`, `--late-title MS:TEXT` (changes the title to TEXT after MS milliseconds, as a game that renames its window once it has loaded), `--log PATH`.
+
+The old `--mode` names (`normal`, `fixed`, `revert-style`, `force-size`, `warscape`, `late-frame`) still work.
+
 ## Code rules
 
 - No `unwrap`/`expect` outside tests; every `unsafe` block has a `// SAFETY:` comment.
@@ -115,7 +151,7 @@ Checklist:
   change; while the version is 0.x that bumps the minor, anything else bumps the patch.
 - Never put a version number in a commit message or a branch name; versions come from the release tooling.
 - Open the PR against `main` with `Closes #<n>` in the description. Docs follow behaviour in the same PR:
-  update `README.md`, `ARCHITECTURE.md`, `docs/GAMES.md` and this file when what the product does changes
+  update `README.md`, `docs/PROFILES.md`, `docs/PANEL.md`, `docs/CLI.md`, `ARCHITECTURE.md`, `docs/GAMES.md` and this file when what the product does changes
   (they describe the product, not how it was built). `CHANGELOG.md` is generated; do not edit it.
 
 ## Releases
