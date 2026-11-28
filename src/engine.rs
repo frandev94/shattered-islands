@@ -455,6 +455,8 @@ struct Managed {
     moving: bool,
     pending: Option<Pending>,
     forced: Option<Rect>,
+    /// We made the window topmost (profile `topmost`); restore takes it out of the band again.
+    made_topmost: bool,
 }
 
 /// What the plan builder decided for one window (request fields over profile fields).
@@ -467,6 +469,8 @@ struct Plan {
     offsets: Offsets,
     game_resolution: Option<Size>,
     delay_ms: u64,
+    /// The profile asks for always on top (profiles only; requests cannot set it).
+    topmost: bool,
 }
 
 struct PlanReq {
@@ -527,6 +531,7 @@ fn build_plan(prof: Option<&Profile>, req: PlanReq) -> Result<Plan, ErrorBody> {
             .or(prof.map(|p| p.delay_ms.min(MAX_DELAY_MS)))
             .unwrap_or(0),
         game_resolution: req.game_resolution.or(prof.and_then(|p| p.game_resolution)),
+        topmost: prof.is_some_and(|p| p.topmost),
         ..Plan::default()
     };
     if let Some(i) = req.island {
@@ -714,6 +719,7 @@ impl Engine {
                     moving: false,
                     pending: None,
                     forced: None,
+                    made_topmost: e.made_topmost,
                 },
             );
             if guarded {
@@ -742,6 +748,7 @@ impl Engine {
                 state: m.state,
                 target: Some(m.target),
                 island: m.island.clone(),
+                made_topmost: m.made_topmost,
             })
             .collect();
         if let Err(e) = save_state(store, &mut self.state_unreadable, &entries) {
@@ -1379,7 +1386,7 @@ impl Engine {
         } else {
             write_geometry(h, target, pid, None)
         };
-        if let Err(e) = written {
+        if let Err(e) = written.and_then(|()| self.make_topmost(raw, plan.topmost, exstyle)) {
             if fresh {
                 let _ = self.restore_window(raw);
             }
@@ -1461,9 +1468,33 @@ impl Engine {
                 moving: false,
                 pending: None,
                 forced: None,
+                made_topmost: false,
             },
         );
         self.persist();
+        Ok(())
+    }
+
+    /// After the first write of a `topmost` apply (`want`): puts the managed window in the
+    /// topmost band unless its `exstyle` says it already is, and records that we did.
+    fn make_topmost(&mut self, raw: isize, want: bool, exstyle: u32) -> Result<(), ErrorBody> {
+        let Some(m) = self.managed.get_mut(&raw) else {
+            return Ok(());
+        };
+        if !window_state::should_set_topmost(want, exstyle) {
+            return Ok(());
+        }
+        // Recorded before the change, so a crash mid-call still gets the window restored.
+        let pid = m.pid;
+        m.made_topmost = true;
+        self.persist();
+        if let Err(e) = win32::set_topmost(win32::hwnd_from_isize(raw), true) {
+            if let Some(m) = self.managed.get_mut(&raw) {
+                m.made_topmost = false;
+            }
+            self.persist();
+            return Err(w32(&e, pid));
+        }
         Ok(())
     }
 
@@ -1536,6 +1567,9 @@ impl Engine {
             }
         };
         note(win32::set_styles(h, orig.style, orig.exstyle));
+        if window_state::should_clear_topmost(m.made_topmost, orig.exstyle) {
+            note(win32::set_topmost(h, false));
+        }
         note(win32::set_pos(h, orig.rect, win32::SWP_RESTORE));
         if orig.maximized {
             win32::show(h, ShowCmd::Maximize);
@@ -2163,6 +2197,7 @@ mod tests {
             monitor: MonitorChoice::Current,
             offsets: Offsets::default(),
             delay_ms: 0,
+            topmost: false,
             clip_cursor: false,
             island: None,
             game_resolution: None,
@@ -2189,6 +2224,21 @@ mod tests {
             use_profile: true,
             game_resolution: None,
         }
+    }
+
+    #[test]
+    fn plan_takes_topmost_from_the_profile_only() {
+        let mut p = profile("a.exe");
+        p.topmost = true;
+        let f = file(vec![p]);
+        assert!(plan_of(&f, "a.exe", "", req()).unwrap().topmost);
+        let ignored = PlanReq {
+            use_profile: false,
+            ..req()
+        };
+        assert!(!plan_of(&f, "a.exe", "", ignored).unwrap().topmost);
+        let plain = file(vec![profile("a.exe")]);
+        assert!(!plan_of(&plain, "a.exe", "", req()).unwrap().topmost);
     }
 
     /// What `plan_for` builds for a window of `name` titled `title`.
@@ -2410,6 +2460,7 @@ mod tests {
             },
             target: None,
             island: None,
+            made_topmost: false,
         }
     }
 
@@ -2557,6 +2608,7 @@ mod tests {
                 moving: false,
                 pending: None,
                 forced: None,
+                made_topmost: false,
             },
         );
         let res = engine
@@ -2570,7 +2622,112 @@ mod tests {
         assert!(!res.restored);
         assert!(engine.managed.is_empty());
         assert_eq!(win32::get_styles(h).unwrap(), before);
+        topmost_is_recorded_readopted_and_cleared(h);
+        failed_topmost_is_not_recorded(h);
         ignored_window_is_refused_by_apply_place_and_diagnose(h);
+    }
+
+    /// A managed record of `h` (this process) whose original state is its current one, except
+    /// for `exstyle`.
+    fn managed_now(h: HWND, exstyle: u32) -> Managed {
+        let raw = win32::hwnd_to_isize(h);
+        let rect = win32::window_rect(h).unwrap();
+        Managed {
+            state: WindowState {
+                hwnd: raw,
+                style: win32::get_styles(h).unwrap().0,
+                exstyle,
+                rect,
+                maximized: false,
+            },
+            pid: win32::window_pid(h),
+            process: win32::process_name_of(h).unwrap(),
+            target: rect,
+            island: None,
+            guard: None,
+            watching: false,
+            delayed_until: None,
+            settling: false,
+            reassert_due: None,
+            moving: false,
+            pending: None,
+            forced: None,
+            made_topmost: false,
+        }
+    }
+
+    /// `made_topmost` through the engine: a `topmost` apply records it in the managed record and
+    /// `state.json`, `readopt` brings it back after a crash and the restore of that record is
+    /// exact; a window that is already topmost, or a profile without `topmost`, records nothing.
+    /// `h` is the calling test's message-only window. On it, `SetWindowPos(HWND_TOPMOST)` was
+    /// observed to succeed while `GWL_EXSTYLE` did not show `WS_EX_TOPMOST`, so the real band is
+    /// checked by the e2e `topmost` cases instead.
+    fn topmost_is_recorded_readopted_and_cleared(h: HWND) {
+        let raw = win32::hwnd_to_isize(h);
+        let exstyle = win32::get_styles(h).unwrap().1;
+        let dir = temp_state_dir("topmost");
+        let store = || Some(StateStore::open(dir.join("state.json")));
+
+        let mut e = bare_engine();
+        e.store = store();
+        e.managed.insert(raw, managed_now(h, exstyle));
+        e.make_topmost(raw, true, exstyle).unwrap();
+        assert!(e.managed[&raw].made_topmost);
+        let mut saved = StateStore::open(dir.join("state.json")).load().unwrap();
+        assert!(saved[0].made_topmost, "state.json records it");
+
+        // Crash: a new engine re-adopts the entry (without a target, so nothing is guarded).
+        saved[0].target = None;
+        StateStore::open(dir.join("state.json"))
+            .save(&saved)
+            .unwrap();
+        let mut e = bare_engine();
+        e.store = store();
+        e.readopt();
+        assert!(e.managed[&raw].made_topmost, "re-adopted with made_topmost");
+        let res = e
+            .restore_request(&RestoreParams {
+                window: WindowRef {
+                    hwnd: Some(raw),
+                    ..WindowRef::default()
+                },
+            })
+            .unwrap();
+        assert!(res.restored && res.exact, "{res:?}");
+        assert!(e.managed.is_empty());
+
+        let top_ex = exstyle | window_state::WS_EX_TOPMOST;
+        for (want, now_ex) in [(true, top_ex), (false, exstyle)] {
+            let mut e = bare_engine();
+            e.managed.insert(raw, managed_now(h, now_ex));
+            e.make_topmost(raw, want, now_ex).unwrap();
+            assert!(
+                !e.managed[&raw].made_topmost,
+                "want {want}, exstyle {now_ex:#x}"
+            );
+        }
+        assert_eq!(win32::get_styles(h).unwrap().1, exstyle);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `topmost` apply that fails is rolled back: the error is returned and nothing stays
+    /// recorded in the record or `state.json`. `0x0BAD_0BAD` is not a window handle (not a
+    /// multiple of 4), so `SetWindowPos` fails on it.
+    fn failed_topmost_is_not_recorded(h: HWND) {
+        let bogus = 0x0BAD_0BADisize;
+        let exstyle = win32::get_styles(h).unwrap().1;
+        let dir = temp_state_dir("topmost_fail");
+        let mut e = bare_engine();
+        e.store = Some(StateStore::open(dir.join("state.json")));
+        e.managed.insert(bogus, managed_now(h, exstyle));
+        assert!(e.make_topmost(bogus, true, exstyle).is_err());
+        assert!(!e.managed[&bogus].made_topmost);
+        let saved = StateStore::open(dir.join("state.json")).load().unwrap();
+        assert!(
+            saved.iter().all(|s| !s.made_topmost),
+            "state.json not marked"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     const SET_PROFILES_FILE: &str = r#"{"version":2,

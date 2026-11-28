@@ -40,6 +40,10 @@ pub struct StoredEntry {
     pub target: Option<Rect>,
     #[serde(default)]
     pub island: Option<String>,
+    /// We made the window topmost, so restoring takes it out of the band again; absent (false)
+    /// in files written before `topmost` profiles.
+    #[serde(default)]
+    pub made_topmost: bool,
 }
 
 /// File layout; the wrapper leaves room for future fields without breaking old files.
@@ -149,6 +153,7 @@ mod tests {
             },
             target: None,
             island: None,
+            made_topmost: false,
         }
     }
 
@@ -199,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn old_file_without_target_and_island_loads() {
+    fn old_file_without_target_island_and_made_topmost_loads() {
         let path = temp_path("old");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut old = serde_json::to_value(File {
@@ -209,6 +214,7 @@ mod tests {
         let e = old["entries"][0].as_object_mut().unwrap();
         e.remove("target");
         e.remove("island");
+        e.remove("made_topmost");
         std::fs::write(&path, old.to_string()).unwrap();
         assert_eq!(
             StateStore::open(path.clone()).load().unwrap(),
@@ -231,6 +237,24 @@ mod tests {
         e.island = Some("halves-16-9/right".into());
         store.save(&[e.clone()]).unwrap();
         assert_eq!(store.load().unwrap(), vec![e]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn made_topmost_survives_a_load_and_save() {
+        let path = temp_path("top");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = serde_json::to_value(File {
+            entries: vec![entry(8)],
+        })
+        .unwrap();
+        file["entries"][0]["made_topmost"] = serde_json::Value::Bool(true);
+        std::fs::write(&path, file.to_string()).unwrap();
+        let store = StateStore::open(path.clone());
+        store.save(&store.load().unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["entries"][0]["made_topmost"], true);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

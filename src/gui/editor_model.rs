@@ -792,6 +792,7 @@ mod tests {
             monitor: Default::default(),
             offsets: Default::default(),
             delay_ms: 0,
+            topmost: false,
             clip_cursor: false,
             island: Some(island.into()),
             game_resolution: game.map(|(width, height)| Size { width, height }),
