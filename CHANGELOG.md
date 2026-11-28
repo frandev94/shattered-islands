@@ -2,6 +2,16 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.11] - 2026-11-28
+
+### 🚀 Features
+
+- *(profiles)* Keep a window always on top per profile
+
+### 📚 Documentation
+
+- Keep the README short and move the reference to docs/
+
 ## [0.2.10] - 2026-11-28
 
 ### 🚀 Features
