@@ -25,10 +25,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
     GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOP, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, KillTimer, MONITORINFOF_PRIMARY, PostMessageW, RegisterClassW, SET_WINDOW_POS_FLAGS,
-    SW_MAXIMIZE, SW_RESTORE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, KillTimer, MONITORINFOF_PRIMARY, PostMessageW,
+    RegisterClassW, SET_WINDOW_POS_FLAGS, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WNDCLASSW,
 };
 use windows::core::{BOOL, PWSTR, w};
 
@@ -182,6 +183,25 @@ pub fn set_pos(h: HWND, r: Rect, flags: u32) -> Result<()> {
             r.width(),
             r.height(),
             SET_WINDOW_POS_FLAGS(flags),
+        )
+    }
+    .map_err(|e| call_err("SetWindowPos", e))
+}
+
+/// Puts the window in the topmost band (`on`) or takes it out, without moving, sizing or
+/// activating it. The only way to change `WS_EX_TOPMOST`: `GWL_EXSTYLE` writes ignore it.
+pub fn set_topmost(h: HWND, on: bool) -> Result<()> {
+    let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    // SAFETY: plain FFI call with by-value arguments.
+    unsafe {
+        SetWindowPos(
+            h,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
     }
     .map_err(|e| call_err("SetWindowPos", e))

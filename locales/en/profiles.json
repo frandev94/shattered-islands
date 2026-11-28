@@ -76,6 +76,8 @@
   "profiles.editor.resolution_help": "Game resolution in physical pixels; leave it empty if you don't know it.",
   "profiles.editor.enabled_yes": "Enabled: yes",
   "profiles.editor.enabled_no": "Enabled: no",
+  "profiles.editor.topmost_yes": "Always on top: yes",
+  "profiles.editor.topmost_no": "Always on top: no",
   "profiles.editor.save": "Save",
   "profiles.error.number_required": "Enter a number",
   "profiles.error.integer_required": "Enter a whole number",

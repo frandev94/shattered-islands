@@ -19,6 +19,9 @@ pub const STYLE_REMOVE: u32 = 0x00CF_0000;
 /// Extended-style bits removed to make a window borderless:
 /// DLGMODALFRAME|WINDOWEDGE|CLIENTEDGE|STATICEDGE|TOOLWINDOW|APPWINDOW|LAYERED|COMPOSITED
 pub const EXSTYLE_REMOVE: u32 = 0x020E_0381;
+/// `WS_EX_TOPMOST`: the window sits in the always-on-top band. Only `SetWindowPos` with
+/// `HWND_TOPMOST`/`HWND_NOTOPMOST` changes it; writing `GWL_EXSTYLE` does not.
+pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 
 #[derive(
     Debug,
@@ -130,6 +133,18 @@ pub fn target_rect(monitor: Rect, offsets: Offsets) -> Rect {
     }
 }
 
+/// Whether applying a profile with `topmost: want` must make the window topmost, given its
+/// current `exstyle`. A window that is already topmost is left alone.
+pub fn should_set_topmost(want: bool, exstyle: u32) -> bool {
+    want && exstyle & WS_EX_TOPMOST == 0
+}
+
+/// Whether restoring must take the window out of the topmost band: only when we put it there
+/// (`made_topmost`) and it was not topmost in its original `exstyle`.
+pub fn should_clear_topmost(made_topmost: bool, orig_exstyle: u32) -> bool {
+    made_topmost && orig_exstyle & WS_EX_TOPMOST == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +238,26 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn topmost_is_set_only_when_wanted_and_not_already_topmost() {
+        assert!(should_set_topmost(true, 0x100));
+        assert!(!should_set_topmost(true, 0x100 | WS_EX_TOPMOST));
+        assert!(!should_set_topmost(false, 0x100));
+        assert!(!should_set_topmost(false, WS_EX_TOPMOST));
+    }
+
+    #[test]
+    fn topmost_is_cleared_only_when_we_made_it_and_it_was_not_originally() {
+        assert!(should_clear_topmost(true, 0x100));
+        assert!(!should_clear_topmost(true, 0x100 | WS_EX_TOPMOST));
+        assert!(!should_clear_topmost(false, 0x100));
+        assert!(!should_clear_topmost(false, WS_EX_TOPMOST));
+    }
+
+    #[test]
+    fn borderless_keeps_the_topmost_bit() {
+        assert_eq!(EXSTYLE_REMOVE & WS_EX_TOPMOST, 0);
     }
 }

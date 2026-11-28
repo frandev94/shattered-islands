@@ -53,6 +53,7 @@ pub enum Field {
     Width,
     Height,
     Enabled,
+    Topmost,
     Island,
     Monitor,
 }
@@ -79,6 +80,7 @@ pub struct FormInput {
     /// Title or regex, as typed; ignored for `RuleKind::Any`.
     pub rule_text: String,
     pub enabled: bool,
+    pub topmost: bool,
     pub island: Option<String>,
     pub monitor: MonitorChoice,
     /// left, top, right, bottom
@@ -95,6 +97,7 @@ impl FormInput {
             rule: RuleKind::Any,
             rule_text: String::new(),
             enabled: true,
+            topmost: false,
             island: None,
             monitor: MonitorChoice::Current,
             offsets: std::array::from_fn(|_| "0".into()),
@@ -116,6 +119,7 @@ impl FormInput {
             rule_text,
             process: p.process.clone(),
             enabled: p.enabled,
+            topmost: p.topmost,
             island: p.island.clone(),
             monitor: p.monitor,
             offsets: [o.left, o.top, o.right, o.bottom].map(|v| v.to_string()),
@@ -297,6 +301,7 @@ pub fn build_profile(
         },
         offsets,
         delay_ms: delay,
+        topmost: f.topmost,
         clip_cursor: false,
         island,
         game_resolution,
@@ -562,9 +567,10 @@ pub struct Merged {
 }
 
 /// Every field a merge compares, in form order.
-const MERGE_FIELDS: [Field; 11] = [
+const MERGE_FIELDS: [Field; 12] = [
     Field::Process,
     Field::Enabled,
+    Field::Topmost,
     Field::Island,
     Field::Monitor,
     Field::Left,
@@ -576,7 +582,7 @@ const MERGE_FIELDS: [Field; 11] = [
     Field::Height,
 ];
 
-/// The text of a text field (`None` for `enabled`, `island` and `monitor`).
+/// The text of a text field (`None` for `enabled`, `topmost`, `island` and `monitor`).
 fn text_of(f: &FormInput, field: Field) -> Option<&str> {
     Some(match field {
         Field::Process => &f.process,
@@ -588,7 +594,7 @@ fn text_of(f: &FormInput, field: Field) -> Option<&str> {
         Field::Delay => &f.delay,
         Field::Width => &f.width,
         Field::Height => &f.height,
-        Field::Enabled | Field::Island | Field::Monitor => return None,
+        Field::Enabled | Field::Topmost | Field::Island | Field::Monitor => return None,
     })
 }
 
@@ -596,6 +602,7 @@ fn text_of(f: &FormInput, field: Field) -> Option<&str> {
 fn same_field(a: &FormInput, b: &FormInput, field: Field) -> bool {
     match field {
         Field::Enabled => a.enabled == b.enabled,
+        Field::Topmost => a.topmost == b.topmost,
         Field::Island => a.island.as_deref().map(str::trim) == b.island.as_deref().map(str::trim),
         Field::Monitor => a.monitor == b.monitor,
         Field::Rule => a.rule == b.rule && a.rule_text.trim() == b.rule_text.trim(),
@@ -607,6 +614,7 @@ fn same_field(a: &FormInput, b: &FormInput, field: Field) -> bool {
 fn copy_field(dst: &mut FormInput, src: &FormInput, field: Field) {
     match field {
         Field::Enabled => dst.enabled = src.enabled,
+        Field::Topmost => dst.topmost = src.topmost,
         Field::Island => dst.island.clone_from(&src.island),
         Field::Monitor => dst.monitor = src.monitor,
         Field::Process => dst.process.clone_from(&src.process),
@@ -740,6 +748,8 @@ pub fn outside_value(theirs: &FormInput, field: Field, layouts: &[Layout]) -> St
     match field {
         Field::Enabled if theirs.enabled => i18n::t("profiles.editor.enabled_yes").into_owned(),
         Field::Enabled => i18n::t("profiles.editor.enabled_no").into_owned(),
+        Field::Topmost if theirs.topmost => i18n::t("profiles.editor.topmost_yes").into_owned(),
+        Field::Topmost => i18n::t("profiles.editor.topmost_no").into_owned(),
         Field::Island => match theirs.island.as_deref().map(str::trim) {
             Some(i) if !i.is_empty() => shown_ref(layouts, i),
             _ => i18n::t("profiles.editor.no_island").into_owned(),
@@ -891,6 +901,7 @@ struct Editor {
     width: Entity<InputState>,
     height: Entity<InputState>,
     enabled: bool,
+    topmost: bool,
     island: Option<String>,
     monitor: MonitorChoice,
     /// The saved version the form is based on (None = new profile): the merge base.
@@ -914,7 +925,7 @@ impl Editor {
                 Field::Delay => &self.delay,
                 Field::Width => &self.width,
                 Field::Height => &self.height,
-                Field::Enabled | Field::Island | Field::Monitor => return None,
+                Field::Enabled | Field::Topmost | Field::Island | Field::Monitor => return None,
             }
             .clone(),
         )
@@ -1169,6 +1180,7 @@ impl ProfilesView {
             width,
             height,
             enabled: f.enabled,
+            topmost: f.topmost,
             island: f.island.clone(),
             monitor: f.monitor,
             base,
@@ -1189,6 +1201,7 @@ impl ProfilesView {
             rule: e.rule_kind,
             rule_text: v(&e.rule),
             enabled: e.enabled,
+            topmost: e.topmost,
             island: e.island.clone(),
             monitor: e.monitor,
             offsets: std::array::from_fn(|i| v(&e.offsets[i])),
@@ -2018,6 +2031,7 @@ impl ProfilesView {
             .as_ref()
             .is_some_and(|k| k.title.is_some() && k.title_regex.is_some());
         let enabled_now = e.enabled;
+        let topmost_now = e.topmost;
 
         card()
             .child(
@@ -2069,25 +2083,50 @@ impl ProfilesView {
                     .text_color(text_muted())
                     .child(i18n::t("profiles.editor.resolution_help").into_owned()),
             )
-            .child(with_outside(
-                div().flex().flex_col().gap(SP_1).child(chip(
-                    "enabled",
-                    if enabled_now {
-                        i18n::t("profiles.editor.enabled_yes").into_owned()
-                    } else {
-                        i18n::t("profiles.editor.enabled_no").into_owned()
-                    },
-                    enabled_now,
-                    false,
-                    cx.listener(|t, _, _, cx| {
-                        if let Some(e) = &mut t.editor {
-                            e.enabled = !e.enabled;
-                        }
-                        cx.notify();
-                    }),
-                )),
-                theirs_of(Field::Enabled),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(SP_3)
+                    .child(with_outside(
+                        div().flex().flex_col().gap(SP_1).child(chip(
+                            "enabled",
+                            if enabled_now {
+                                i18n::t("profiles.editor.enabled_yes").into_owned()
+                            } else {
+                                i18n::t("profiles.editor.enabled_no").into_owned()
+                            },
+                            enabled_now,
+                            false,
+                            cx.listener(|t, _, _, cx| {
+                                if let Some(e) = &mut t.editor {
+                                    e.enabled = !e.enabled;
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                        theirs_of(Field::Enabled),
+                    ))
+                    .child(with_outside(
+                        div().flex().flex_col().gap(SP_1).child(chip(
+                            "topmost",
+                            if topmost_now {
+                                i18n::t("profiles.editor.topmost_yes").into_owned()
+                            } else {
+                                i18n::t("profiles.editor.topmost_no").into_owned()
+                            },
+                            topmost_now,
+                            false,
+                            cx.listener(|t, _, _, cx| {
+                                if let Some(e) = &mut t.editor {
+                                    e.topmost = !e.topmost;
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                        theirs_of(Field::Topmost),
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -2159,6 +2198,7 @@ mod tests {
             monitor: MonitorChoice::Current,
             offsets: Offsets::default(),
             delay_ms: 0,
+            topmost: false,
             clip_cursor: false,
             island: None,
             game_resolution: None,
@@ -2887,6 +2927,7 @@ mod tests {
         let theirs = with(|f| {
             f.offsets[1] = "7".into();
             f.enabled = false;
+            f.topmost = true;
             f.island = Some("l/i".into());
             f.monitor = MonitorChoice::Index(1);
             f.width = "1280".into();
@@ -2899,6 +2940,16 @@ mod tests {
                 conflicts: vec![]
             }
         );
+    }
+
+    #[test]
+    fn the_form_round_trips_topmost() {
+        let mut p = prof("g.exe");
+        p.topmost = true;
+        let f = FormInput::from_profile(&p);
+        assert!(f.topmost);
+        assert!(build_profile(&f, &[], None).unwrap().topmost);
+        assert!(!FormInput::blank().topmost);
     }
 
     #[test]
@@ -3137,6 +3188,7 @@ mod tests {
             f.offsets[3] = "-4".into();
             f.monitor = MonitorChoice::Index(2);
             f.enabled = false;
+            f.topmost = true;
         });
         let isl = with(|f| f.island = Some(" l/i ".into()));
         let texts = |l: Locale| {
@@ -3148,6 +3200,8 @@ mod tests {
                 outside_value(&FormInput::blank(), Field::Monitor, &[]),
                 outside_value(&theirs, Field::Enabled, &[]),
                 outside_value(&FormInput::blank(), Field::Enabled, &[]),
+                outside_value(&theirs, Field::Topmost, &[]),
+                outside_value(&FormInput::blank(), Field::Topmost, &[]),
             ]
         };
         let en = texts(Locale::En);
@@ -3159,7 +3213,9 @@ mod tests {
                 "Monitor 2",
                 "Current",
                 "Enabled: no",
-                "Enabled: yes"
+                "Enabled: yes",
+                "Always on top: yes",
+                "Always on top: no",
             ]
         );
         // Spanish is not pinned: it must exist, differ from English and not be the raw key.
@@ -3319,6 +3375,26 @@ mod tests {
         cx.run_until_parked();
         assert!(element(&mut cx, "refresh").is_some_and(|e| e.visible()));
         assert!(element(&mut cx, "new-profile").is_some_and(|e| e.visible()));
+    }
+
+    /// The "always on top" chip reaches the profile the editor saves.
+    #[gpui_kit::test]
+    fn the_topmost_chip_toggles_the_saved_profile(cx: &mut TestAppContext) {
+        let (mut cx, view) = open_view(cx);
+        cx.run_until_parked();
+        cx.update(|_, app| view.update(app, |v, cx| v.apply_load(loaded(0, "r1"), cx)));
+        click(&mut cx, "edit-0");
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| {
+                let form = view.read(app).form(app).expect("editor open");
+                build_profile(&form, &[], None).unwrap().topmost
+            })
+        };
+        assert!(!saved(&mut cx));
+        click(&mut cx, "topmost");
+        assert!(saved(&mut cx));
+        click(&mut cx, "topmost");
+        assert!(!saved(&mut cx));
     }
 
     /// What `load` returns for one profile, `game.exe`, saved with `delay_ms`.
@@ -3766,18 +3842,19 @@ mod tests {
             (0usize..3).prop_map(MonitorChoice::Index)
         ];
         (
-            any::<bool>(),
+            (any::<bool>(), any::<bool>()),
             island,
             monitor,
             [txt.clone(), txt.clone(), txt.clone(), txt.clone()],
             (txt.clone(), txt.clone(), txt),
         )
             .prop_map(
-                |(enabled, island, monitor, o, (delay, width, height))| FormInput {
+                |((enabled, topmost), island, monitor, o, (delay, width, height))| FormInput {
                     process: "g.exe".into(),
                     rule: RuleKind::Any,
                     rule_text: String::new(),
                     enabled,
+                    topmost,
                     island: island.map(String::from),
                     monitor,
                     offsets: o.map(String::from),
@@ -3808,7 +3885,7 @@ mod tests {
         #[test]
         fn conflicts_are_real_and_everything_else_is_one_side(
             b in any_form(), m in any_form(), t in any_form(),
-            pend in prop::sample::subsequence(MERGE_FIELDS.to_vec(), 0..=11),
+            pend in prop::sample::subsequence(MERGE_FIELDS.to_vec(), 0..=MERGE_FIELDS.len()),
         ) {
             let got = merge_form(&b, &m, &t, &pend);
             for f in MERGE_FIELDS {
@@ -3825,7 +3902,7 @@ mod tests {
         #[test]
         fn a_field_the_user_changed_never_silently_differs_from_mine(
             b in any_form(), m in any_form(), t in any_form(),
-            pend in prop::sample::subsequence(MERGE_FIELDS.to_vec(), 0..=11),
+            pend in prop::sample::subsequence(MERGE_FIELDS.to_vec(), 0..=MERGE_FIELDS.len()),
         ) {
             let got = merge_form(&b, &m, &t, &pend);
             for f in MERGE_FIELDS {

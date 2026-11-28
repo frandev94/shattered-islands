@@ -132,6 +132,9 @@ pub struct Profile {
     /// Milliseconds to wait after the window appears before applying.
     #[serde(default)]
     pub delay_ms: u64,
+    /// Keep the window always on top while it is managed; omitted from the file when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub topmost: bool,
     /// Accepted but ignored in v0.1.
     #[serde(default)]
     pub clip_cursor: bool,
@@ -1137,6 +1140,17 @@ mod tests {
         assert_eq!(ruled[0].title.as_deref(), Some("T"));
         assert_eq!(ruled[1].title_regex.as_deref(), Some("R"));
         assert!(ruled[0].extra.is_empty() && ruled[1].extra.is_empty());
+    }
+
+    #[test]
+    fn topmost_is_a_known_field_written_only_when_true() {
+        let p: Profile = serde_json::from_str(r#"{"process":"a.exe","topmost":true}"#).unwrap();
+        assert!(p.extra.is_empty(), "{:?}", p.extra);
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(text.contains(r#""topmost":true"#), "{text}");
+        let off: Profile = serde_json::from_str(r#"{"process":"a.exe","topmost":false}"#).unwrap();
+        let text = serde_json::to_string(&off).unwrap();
+        assert!(!text.contains("topmost"), "{text}");
     }
 
     #[test]

@@ -38,6 +38,8 @@ use serde_json::{Value, json};
 const FRAME: u32 = 0x00CF_0000;
 /// The ex-style bits a borderless window loses, independent of `window_state::EXSTYLE_REMOVE`.
 const EX_FRAME: u32 = 0x020E_0381;
+/// WS_EX_TOPMOST, independent of `window_state::WS_EX_TOPMOST`.
+const TOPMOST: u32 = 0x0000_0008;
 const LEFT: &str = "halves-16-9/left";
 const RIGHT: &str = "halves-16-9/right";
 const NOTEPAD: &[&str] = &["--preset", "notepad"];
@@ -1418,6 +1420,86 @@ fn restore_all_restores_title_matched_windows() {
     assert_eq!(snap(exact.hwnd), exact.orig);
     assert_eq!(snap(regex.hwnd), regex.orig);
     assert!(managed_hwnds(&mut c).is_empty());
+}
+
+/// A harness whose profiles make every testwin titled `E2E-TOP` topmost, plus one such window
+/// (`args` added) started before the resident, so `orig` is its state before any placement and
+/// the resident manages it from its startup scan.
+fn topmost_case(test: &str, args: &[&str]) -> (Harness, Client, TestWin) {
+    let mut h = Harness::new(test);
+    h.write_profiles(
+        &json!({ "version": 2, "profiles": [
+            { "process": "testwin.exe", "title": "E2E-TOP", "island": RIGHT, "topmost": true },
+        ]})
+        .to_string(),
+    );
+    let w = h.testwin(&[&["--preset", "notepad", "--title", "E2E-TOP"], args].concat());
+    let mut c = h.start_resident();
+    wait_managed(&mut c, &w);
+    (h, c, w)
+}
+
+fn wait_topmost(w: &TestWin) {
+    wait_until("the window to become topmost", TITLE_WAIT, || {
+        snap(w.hwnd).exstyle & TOPMOST != 0
+    });
+}
+
+/// Creates real windows (resident + testwin); see module docs.
+///
+/// The profile makes a normal window topmost; `restore` takes it out of the band again.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn topmost_profile_sets_topmost_and_restore_clears_it() {
+    let (_h, mut c, w) = topmost_case("topmost_profile_sets_topmost_and_restore_clears_it", &[]);
+    assert_eq!(w.orig.exstyle & TOPMOST, 0, "starts as a normal window");
+    wait_topmost(&w);
+    expect_restored(&mut c, &w);
+    assert_eq!(snap(w.hwnd).exstyle & TOPMOST, 0);
+}
+
+/// Creates real windows (resident + testwin); see module docs.
+///
+/// A window that was already topmost is placed and restored without leaving the band.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn already_topmost_window_stays_topmost_after_restore() {
+    let (_h, mut c, w) = topmost_case(
+        "already_topmost_window_stays_topmost_after_restore",
+        &["--topmost"],
+    );
+    assert_ne!(w.orig.exstyle & TOPMOST, 0, "starts topmost");
+    assert_eq!(island_of(&mut c, &w).as_deref(), Some(RIGHT));
+    expect_restored(&mut c, &w);
+    assert_ne!(snap(w.hwnd).exstyle & TOPMOST, 0);
+}
+
+/// Creates real windows (resident killed, restarted and quit + testwin); see module docs.
+///
+/// `made_topmost` survives a crash in `state.json`: the re-adopted window leaves the band when
+/// the new resident quits.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn readopted_topmost_window_is_cleared_on_quit() {
+    let (mut h, c, w) = topmost_case("readopted_topmost_window_is_cleared_on_quit", &[]);
+    assert_eq!(w.orig.exstyle & TOPMOST, 0, "starts as a normal window");
+    wait_topmost(&w);
+    drop(c);
+    h.kill_resident();
+    assert_ne!(
+        snap(w.hwnd).exstyle & TOPMOST,
+        0,
+        "still topmost after the crash"
+    );
+
+    let mut c = h.start_resident();
+    wait_managed(&mut c, &w);
+    drop(c);
+    let status = h
+        .quit_resident()
+        .expect("the resident must exit on WM_QUIT");
+    assert!(status.success(), "{status}");
+    assert_eq!(snap(w.hwnd), w.orig);
 }
 
 // ------------------------------------------------------------------- ignore list

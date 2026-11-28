@@ -9,11 +9,12 @@
 //!                [--style frame|fixed|popup] [--revert-style MS] [--force-size MS]
 //!                [--reposition keep|center-on-request|offset:X,Y|game-unity] [--late-frame MS]
 //!                [--dpi aware|unaware] [--client WxH] [--pos X,Y] [--delay MS]
-//!                [--title TEXT] [--late-title MS:TEXT] [--log PATH]
+//!                [--title TEXT] [--late-title MS:TEXT] [--log PATH] [--topmost]
 //!
 //! `--client` is in the window's own DPI space: with `--dpi unaware` Windows virtualizes and
 //! bitmap-stretches the window (client 1920x1080 becomes 2400x1350 physical at 125 %).
-//! `--delay` is only the delay of `--mode late-frame` (default 1500).
+//! `--delay` is only the delay of `--mode late-frame` (default 1500). `--topmost` (no value) creates
+//! the window with `WS_EX_TOPMOST`, like a game that is already always on top.
 //! Limit: `SetTimer` clamps to USER_TIMER_MINIMUM (10 ms) and ticks at the system timer resolution
 //! (~15.6 ms), so reactions of 1-15 ms fire late; the log shows the real wait of each reaction.
 
@@ -74,6 +75,7 @@ struct Cfg {
     /// `--late-title MS:TEXT`: rename the window to TEXT after MS ms.
     late_title: Option<(u32, String)>,
     log: Option<String>,
+    topmost: bool,
     start: Instant,
 }
 
@@ -167,7 +169,10 @@ fn apply(c: &mut Cfg, flag: &str, val: &str) {
 }
 
 fn parse_args() -> Cfg {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The only flag without a value: taken out before the flag/value pairs are read.
+    let topmost = args.iter().any(|a| a == "--topmost");
+    args.retain(|a| a != "--topmost");
     let mut c = Cfg {
         name: "custom".into(),
         style: Style::Frame,
@@ -182,6 +187,7 @@ fn parse_args() -> Cfg {
         title: None,
         late_title: None,
         log: None,
+        topmost,
         start: Instant::now(),
     };
     if let Some(i) = args.iter().position(|a| a == "--delay") {
@@ -638,7 +644,11 @@ fn main() {
         };
         assert!(RegisterClassW(&class) != 0, "RegisterClassW failed");
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            if c.topmost {
+                WS_EX_TOPMOST
+            } else {
+                WINDOW_EX_STYLE(0)
+            },
             w!("ShatterTestWin"),
             PCWSTR(title.as_ptr()),
             style,

@@ -180,6 +180,13 @@ write `<file>.tmp`, `sync_all`, then rename, so a reader or a power cut sees the
 - Applying captures style, extended style, rect and maximized state first; restoring sets styles, then the
   rect with `SWP_RESTORE` (`0x34`), then re-maximizes (`restore_window`). A restore is never skipped because
   the window "already looks right".
+- Z-order is not a style: writing `GWL_EXSTYLE` never changes `WS_EX_TOPMOST` (`0x8`), only
+  `SetWindowPos` with `HWND_TOPMOST`/`HWND_NOTOPMOST` does (`win32::set_topmost`). A profile with `topmost`
+  makes the window topmost after the first write, only if it was not already, and records `made_topmost`
+  in the managed state and `state.json`. Every restore (`restore`, `restore_all`, `shutdown`, a re-adopted
+  window) takes it out of the band again only when `made_topmost` is set and the original ex-style had no
+  `WS_EX_TOPMOST`, before the rect; so a window that was already topmost stays topmost and `exact` compares
+  the original ex-style. The guard re-asserts placement only, never topmost.
 - State is persisted before a restore touches the window (`persist` in `restore_window`) and re-adopted at
   startup only for windows whose handle still exists with the same pid (`readopt`), so a reused handle is
   never given a dead window's state. A restore of a closed window reports `window_not_found`.
