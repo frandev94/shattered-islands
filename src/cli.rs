@@ -58,6 +58,7 @@ const LIST_WINDOWS: Spec = &[
     ("--process", true),
     ("--include-hidden", false),
     ("--only-managed", false),
+    ("--include-ignored", false),
 ];
 const WINDOW: Spec = &[("--hwnd", true), ("--process", true), ("--title", true)];
 const APPLY: Spec = &[
@@ -185,6 +186,7 @@ fn build(
             "--process" => ("process", Value::from(v)),
             "--include-hidden" => ("include_hidden", Value::Bool(true)),
             "--only-managed" => ("only_managed", Value::Bool(true)),
+            "--include-ignored" => ("include_ignored", Value::Bool(true)),
             "--keep" => ("keep", Value::Bool(true)),
             "--no-profile" => ("use_profile", Value::Bool(false)),
             "--island" => ("island", island(v)?),
@@ -555,11 +557,13 @@ mod tests {
                 "--process",
                 "game.exe",
                 "--include-hidden",
-                "--only-managed"
+                "--only-managed",
+                "--include-ignored"
             ]),
             (
                 "list_windows",
-                json!({"process": "game.exe", "include_hidden": true, "only_managed": true})
+                json!({"process": "game.exe", "include_hidden": true, "only_managed": true,
+                       "include_ignored": true})
             )
         );
     }
@@ -728,6 +732,30 @@ mod tests {
         );
         let bad = br#"{"remove":[{"process":"b.exe","title":["Main"]}]}"#;
         assert!(p_body(&["profiles", "set", "-"], bad).is_err());
+    }
+
+    #[test]
+    fn profiles_set_body_with_ignore_lists_passes_the_local_parse() {
+        let body = br#"{"ignore":[{"process":"game.exe","class":"Popup"},{"class":"C"}],"remove_ignore":[{"process":"b.exe"}]}"#;
+        let r = p_body(&["profiles", "set", "-"], body);
+        assert_eq!(
+            r,
+            Ok(Parsed::Call(Invocation {
+                method: "set_profiles",
+                params: serde_json::from_slice(body).unwrap(),
+                pretty: false,
+            }))
+        );
+        for bad in [
+            &br#"{"remove_ignore":[{"process":"b.exe","klass":"x"}]}"#[..],
+            br#"{"ignore":[["a.exe"]]}"#,
+        ] {
+            assert!(
+                p_body(&["profiles", "set", "-"], bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 
     #[test]
@@ -1132,6 +1160,7 @@ mod tests {
         ]);
         let bool_flag = prop::sample::select(vec![
             "--include-hidden",
+            "--include-ignored",
             "--only-managed",
             "--no-profile",
             "--keep",
@@ -1157,6 +1186,7 @@ mod tests {
                 vec![
                     g(&["--process", "g.exe"]),
                     g(&["--include-hidden"]),
+                    g(&["--include-ignored"]),
                     g(&["--only-managed"]),
                     g(&["--pretty"])
                 ]

@@ -90,10 +90,11 @@ A window restored from the tray is not automatically handled again.
 
 Panel views:
 
-- **Windows**: lists the open windows with their managed state (and the island or "fights back" flag), with search, "Managed only" and "Show all" filters, and "Restore all".
+- **Windows**: lists the open windows with their managed state (and the island or "fights back" flag), with search, "Managed only" and "Show all" filters, and "Restore all". Windows on the [ignore list](#ignore-list) appear only with "Show all" (or while managed), marked as ignored and without Apply, Place or Diagnose.
 - **Islands**: shows the monitors and their islands to scale, with the window that occupies each one.
 - **Island editor**: creates and edits layouts and islands by dragging, snapping or typing values. The built-in preset is read-only: "Duplicate to edit" makes an editable copy.
 - **Profiles**: edits the per-game profiles (window rule, island, game resolution, delay, enabled). Under the process, "Window" chooses which of its windows the profile takes: "Any window", "Exact title" (ignores case and spaces at the start and end) or "Title (regex)" (searched anywhere in the title; `^…$` for the whole title); a regular expression that does not compile is flagged inline. The list shows the rule under the process and orders each process's profiles by precedence (exact title, regex, any window), then file order; search also looks at the rule. The process and the rule of an existing profile cannot be changed: create another profile and remove the old one. A profile with both `title` and `title_regex` (edited by hand) can only be deleted from its form. If the profile changes outside the panel while you edit it, your typed values are kept: fields you did not touch take the saved version, and a field changed on both sides shows the outside value until you choose (an island and the offsets or monitor, or width and height, count as one field when they clash). Choose "Keep mine and overwrite" to save your value with the new revision, or "Use the outside values" to replace only the marked fields. Cancel discards everything.
+- **Ignored windows** (a card at the end of Profiles): adds entries to your [ignore list](#ignore-list) by process, window class or both, removes them, and shows the built-in list read-only.
 - **Diagnostics**: applies a profile to a window and measures how the game reverts the style and the size, with a verdict and recommendations.
 
 Language: the panel has a language selector (System, English, Spanish). The choice is stored in `settings.json`. The language is picked in this order: the `BORDERLESS_SHATTER_LANG` environment variable (`en` or `es`), then `settings.json`, then the Windows display language (Spanish if it is Spanish, English otherwise). The tray menu picks the new language the next time the program starts. MCP tool descriptions and the engine's error messages are always English.
@@ -142,6 +143,10 @@ A key repeated in any object, or an array where an object is expected (`offsets`
       "title": "Game Launcher",
       "enabled": false
     }
+  ],
+  "ignore": [
+    { "process": "Launcher.exe" },
+    { "process": "Game.exe", "class": "SplashWindow" }
   ]
 }
 ```
@@ -151,6 +156,7 @@ A key repeated in any object, or an array where an object is expected (`offsets`
 | `version` | number | required | Format version (`1` or `2`) |
 | `layouts` | list | empty | Your layouts, merged over the built-in presets |
 | `profiles` | list | empty | Profiles |
+| `ignore` | list | empty | Your [ignore list](#ignore-list): `{process?, class?}` entries; not written when empty |
 | `process` | text | required | Executable name |
 | `title` | text | none | Only windows whose title is exactly this text, ignoring case and spaces at the start and end. Cannot be combined with `title_regex` |
 | `title_regex` | text | none | Only windows whose title matches this regular expression ([`regex`](https://docs.rs/regex) syntax, linear time). It is searched anywhere in the title: use `^…$` for the whole title and `(?i)` to ignore case. A pattern over 1 MiB compiled (for example `\w{50}`) is rejected like one that does not compile. Cannot be combined with `title` |
@@ -162,7 +168,7 @@ A key repeated in any object, or an array where an object is expected (`offsets`
 | `delay_ms` | number | `0` | Wait in milliseconds before applying (at most 60000) |
 | `clip_cursor` | boolean | `false` | Accepted and ignored |
 
-Fields the program does not know are kept when the file is saved, at the file level and inside each profile, layout and island (not inside `rect`, `offsets`, `game_resolution` or `monitor`). Saving from the panel keeps them. When `set_profiles` replaces a profile, layout or island, it keeps the old unknown fields unless the new item brings its own; islands are matched by `id`. To remove them, send the items without them and `"replace_extras": true`: each sent item is stored exactly as sent, and items not sent are untouched.
+Fields the program does not know are kept when the file is saved, at the file level and inside each profile, layout, island and ignore entry (not inside `rect`, `offsets`, `game_resolution` or `monitor`). Saving from the panel keeps them. When `set_profiles` replaces a profile, layout, island or ignore entry, it keeps the old unknown fields unless the new item brings its own; islands are matched by `id`. To remove them, send the items without them and `"replace_extras": true`: each sent item is stored exactly as sent, and items not sent are untouched.
 
 An older resident on the same pipe ignores `replace_extras` (it does not reject unknown params), so the call succeeds and keeps the old keys; avoid mixing versions. Duplicating a layout in the editor copies its unknown keys and its islands' keys (intended). Unknown keys at the top level of `profiles.json` cannot be cleared through `set_profiles`; edit the file by hand.
 
@@ -170,7 +176,7 @@ An older resident on the same pipe ignores `replace_extras` (it does not reject 
 
 A process can have several profiles: one without a title rule (any window of the process) plus profiles with `title` or `title_regex`. A profile is identified by its process and its rule, so two profiles with the same process and the same rule are duplicates (`duplicate_profile`; the first one in the file wins).
 
-For a window, the candidates are the profiles of its process whose rule matches its title. The most specific wins: an exact `title`, then a `title_regex`, then the profile without a rule; between equals, the first one in the file. A disabled profile also competes: if it wins, the window is left alone, which is how a launcher window is excluded (the `Game Launcher` profile above). A regular expression that does not compile, an empty rule, or both rules in one profile never match. Excluded system processes stay excluded whatever the rule.
+For a window, the candidates are the profiles of its process whose rule matches its title. The most specific wins: an exact `title`, then a `title_regex`, then the profile without a rule; between equals, the first one in the file. A disabled profile also competes: if it wins, the window is left alone, which is how a launcher window is excluded (the `Game Launcher` profile above). A regular expression that does not compile, an empty rule, or both rules in one profile never match. Windows on the [ignore list](#ignore-list) stay ignored whatever the rule.
 
 Late titles: a window that is not managed yet is checked when it appears, when it comes to the foreground, and when its title changes. A title change only applies a profile with a title rule, so games that show their frame rate in the title are not re-checked against their process-only profile, and a window that could not be placed is retried when it comes to the foreground again, not on every title change. A managed window keeps the profile it got, whatever its title becomes, until it is restored. If a profile without a rule matches first (for example while the game still shows a loading title), it wins, and a later title does not switch the window to another profile.
 
@@ -179,6 +185,25 @@ Late titles: a window that is not managed yet is checked when it appears, when i
 ```json
 { "remove": ["notepad.exe", { "process": "Game.exe", "title_regex": "^Game - Level \\d+$" }] }
 ```
+
+### Ignore list
+
+Windows on the ignore list are never touched: no profile is applied to them, `apply`, `place` and the tray's "Place active window in island" leave them alone (`applied: false`, `reason: "excluded"`), and `diagnose` refuses them (`excluded_process`). `list_windows` leaves them out unless they are managed or `include_ignored: true` is given (`list-windows --include-ignored`); every window it returns says `ignored`.
+
+The built-in list is always on and cannot be edited:
+
+- processes: `explorer.exe`, `dwm.exe`, `shellexperiencehost.exe`, `startmenuexperiencehost.exe`, `searchhost.exe`, `textinputhost.exe`, `applicationframehost.exe`, `systemsettings.exe`, `lockapp.exe`, `taskmgr.exe`, `borderless-shatter.exe`, `gameoverlayui.exe` (Steam overlay), `gamebar.exe` and `gamebarftserver.exe` (Xbox Game Bar), `nvidia share.exe` (GeForce Experience overlay);
+- window classes: `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, `WorkerW`, `NotifyIconOverflowWindow`, `TaskListThumbnailWnd`, `#32768` (menus), `tooltips_class32`, `IME`, `MSCTFIME UI`, `CEF-OSC-WIDGET` (GeForce Experience overlay).
+
+Your own entries go in `ignore`, on top of the built-in list. An entry is `{"process": "Launcher.exe"}`, `{"class": "SplashWindow"}` or both, and with both a window must match both. `process` is compared by file name (a path works: its last segment is used) and `class` with the window class name, both ignoring case and spaces at the start and end; there are no wildcards. A blank field counts as absent. An entry with neither field is reported as `bad_ignore_entry` and never matches; a second entry with the same process and class is `duplicate_ignore` (informational). To find a window's class, look at `class` in `list-windows --include-ignored`. Unknown fields of an entry are kept.
+
+Edit the list in the panel or with `set_profiles` (pipe, MCP, `profiles set`): `ignore` adds or replaces entries by process and class, and `remove_ignore` removes them by the same key. Any other field in a `remove_ignore` object is rejected, and `{"process": "Game.exe"}` never removes `{"process": "Game.exe", "class": "SplashWindow"}`:
+
+```json
+{ "ignore": [{ "process": "Launcher.exe" }], "remove_ignore": [{ "class": "SplashWindow", "process": "Game.exe" }] }
+```
+
+A change through `set_profiles` or the panel applies at once; a hand edit, after "Reload profiles". Ignoring a window never changes it. A window that is already managed when its process or class is added stays managed (and guarded) until it is restored, "Restore all" runs, the program quits or the window closes. Meanwhile `list_windows` still lists it (`managed: true`, `ignored: true`) so you can restore it, and a new `apply` returns `excluded` without touching it; once restored, it is not applied again.
 
 ## Islands
 
@@ -243,7 +268,7 @@ The subcommands talk to the resident program, which must be running; the CLI nev
 
 | Subcommand | Options |
 |---|---|
-| `list-windows` | `--process P`, `--include-hidden`, `--only-managed` |
+| `list-windows` | `--process P`, `--include-hidden`, `--only-managed`, `--include-ignored` |
 | `apply` | window, `--island LAYOUT/ISLAND`, `--monitor N\|primary\|\\.\DISPLAYn`, `--offsets LEFT,TOP,RIGHT,BOTTOM`, `--delay-ms N`, `--no-profile` |
 | `place` | window, `--island LAYOUT/ISLAND`, `--game-resolution WIDTHxHEIGHT` |
 | `restore` | window |

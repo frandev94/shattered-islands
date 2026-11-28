@@ -1,8 +1,10 @@
-//! The `profiles.json` model: per-game profiles, user layouts, validation and atomic persistence.
+//! The `profiles.json` model: per-game profiles, user layouts, the ignore list, validation and
+//! atomic persistence.
 //!
 //! Offsets and sizes are physical pixels; island fractions are `0..1` with at most 6 decimals.
-//! Unknown JSON fields of the file and of each profile, layout and island are kept (`extra`); see
-//! [`upsert`] for how a replace carries them over. A file newer than [`SUPPORTED_VERSION`] is rejected;
+//! Unknown JSON fields of the file and of each profile, layout, island and ignore entry are kept
+//! (`extra`); see [`upsert`] for how a replace carries them over. A file newer than
+//! [`SUPPORTED_VERSION`] is rejected;
 //! a key repeated in any object or an array where an object is expected is [`ProfileError::Parse`].
 //! [`Warning::code`] values and `ErrorBody` codes are the stable contract, not message texts.
 //!
@@ -155,9 +157,50 @@ pub struct ProfileFile {
     /// Per-game profiles.
     #[serde(default)]
     pub profiles: Vec<Profile>,
+    /// The user's ignore list, on top of the built-in [`EXCLUDED`] processes and
+    /// [`EXCLUDED_CLASSES`]; omitted from the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<IgnoreEntry>,
     /// Fields this version does not know, written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One entry of the user's ignore list: windows of `process`, of window class `class`, or of
+/// both (AND). A blank field counts as absent; an entry with neither never matches and is
+/// reported as `bad_ignore_entry`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IgnoreEntry {
+    /// Process executable name; matched on the file name, case-insensitively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    /// Window class name, matched case-insensitively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Fields this version does not know, written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl IgnoreEntry {
+    /// Whether this entry matches a window of `process` (name or path) with window class `class`.
+    pub fn matches(&self, process: &str, class: &str) -> bool {
+        let p = ignore_process(self.process.as_deref());
+        let c = ignore_class(self.class.as_deref());
+        (p.is_some() || c.is_some())
+            && p.is_none_or(|p| p.eq_ignore_ascii_case(file_name(process)))
+            && c.is_none_or(|c| c.eq_ignore_ascii_case(class))
+    }
+}
+
+/// An entry's `process` as it is matched: its file name, trimmed; `None` when blank.
+fn ignore_process(p: Option<&str>) -> Option<&str> {
+    p.map(|p| file_name(p).trim()).filter(|p| !p.is_empty())
+}
+
+/// An entry's `class` as it is matched: trimmed; `None` when blank.
+fn ignore_class(c: Option<&str>) -> Option<&str> {
+    c.map(str::trim).filter(|c| !c.is_empty())
 }
 
 /// Non-fatal validation finding; `code` is stable, `data` carries context.
@@ -224,7 +267,9 @@ pub fn parse(s: &str) -> Result<ProfileFile, ProfileError> {
     Ok(file)
 }
 
-const EXCLUDED: &[&str] = &[
+/// Processes that are never managed: the shell and system UI, this app and game overlays.
+/// Compared on the file name, case-insensitively.
+pub const EXCLUDED: &[&str] = &[
     "explorer.exe",
     "dwm.exe",
     "shellexperiencehost.exe",
@@ -236,6 +281,26 @@ const EXCLUDED: &[&str] = &[
     "lockapp.exe",
     "taskmgr.exe",
     "borderless-shatter.exe",
+    "gameoverlayui.exe",
+    "gamebar.exe",
+    "gamebarftserver.exe",
+    "nvidia share.exe",
+];
+
+/// Window classes that are never managed: taskbars, desktop, menus, tooltips, IME windows and
+/// overlays (`CEF-OSC-WIDGET` is the GeForce Experience overlay). Compared case-insensitively.
+pub const EXCLUDED_CLASSES: &[&str] = &[
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Progman",
+    "WorkerW",
+    "NotifyIconOverflowWindow",
+    "TaskListThumbnailWnd",
+    "#32768",
+    "tooltips_class32",
+    "IME",
+    "MSCTFIME UI",
+    "CEF-OSC-WIDGET",
 ];
 
 fn file_name(s: &str) -> &str {
@@ -247,6 +312,92 @@ fn file_name(s: &str) -> &str {
 pub fn is_excluded(process_name: &str) -> bool {
     let n = file_name(process_name);
     EXCLUDED.iter().any(|e| e.eq_ignore_ascii_case(n))
+}
+
+/// True when a window of `process` (name or path) with window class `class` must be left alone:
+/// a built-in process ([`is_excluded`]) or class ([`EXCLUDED_CLASSES`]), or a matching entry of
+/// `user`, the user's ignore list.
+///
+/// ```
+/// use borderless_shatter::profiles::{IgnoreEntry, is_ignored};
+///
+/// let user = [IgnoreEntry { class: Some("UnityWndClass".into()), ..Default::default() }];
+/// assert!(is_ignored(&user, "game.exe", "unitywndclass"));
+/// assert!(is_ignored(&[], r"C:\Windows\explorer.exe", "CabinetWClass"));
+/// assert!(!is_ignored(&[], "game.exe", "UnityWndClass"));
+/// ```
+pub fn is_ignored(user: &[IgnoreEntry], process: &str, class: &str) -> bool {
+    is_excluded(process)
+        || EXCLUDED_CLASSES
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(class))
+        || user.iter().any(|e| e.matches(process, class))
+}
+
+/// Identity of an ignore entry: upsert, `remove_ignore` and duplicate checks go by it. Built
+/// normalized by [`IgnoreKey::new`] / [`IgnoreKey::of`] (the process reduced to its file name,
+/// each field trimmed and lowercased, a blank field absent), so `==` is the identity.
+/// JSON: `{process?, class?}`; any other field is an error.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "IgnoreKeyRepr", into = "IgnoreKeyRepr")]
+pub struct IgnoreKey {
+    /// Process file name, trimmed and lowercased.
+    pub process: Option<String>,
+    /// Window class, trimmed and lowercased.
+    pub class: Option<String>,
+}
+
+impl IgnoreKey {
+    /// The normalized key of an entry with these fields.
+    pub fn new(process: Option<&str>, class: Option<&str>) -> Self {
+        IgnoreKey {
+            process: ignore_process(process).map(str::to_ascii_lowercase),
+            class: ignore_class(class).map(str::to_ascii_lowercase),
+        }
+    }
+
+    /// The key of `e`.
+    pub fn of(e: &IgnoreEntry) -> Self {
+        Self::new(e.process.as_deref(), e.class.as_deref())
+    }
+}
+
+/// Wire form of [`IgnoreKey`]. A misspelt field is an error: ignoring it would select another
+/// key, and a `remove_ignore` would delete that entry.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct IgnoreKeyRepr {
+    /// Process executable name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process: Option<String>,
+    /// Window class name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    class: Option<String>,
+}
+
+impl From<IgnoreKeyRepr> for IgnoreKey {
+    fn from(r: IgnoreKeyRepr) -> Self {
+        Self::new(r.process.as_deref(), r.class.as_deref())
+    }
+}
+
+impl From<IgnoreKey> for IgnoreKeyRepr {
+    fn from(k: IgnoreKey) -> Self {
+        IgnoreKeyRepr {
+            process: k.process,
+            class: k.class,
+        }
+    }
+}
+
+impl JsonSchema for IgnoreKey {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "IgnoreKey".into()
+    }
+
+    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        IgnoreKeyRepr::json_schema(g)
+    }
 }
 
 /// Trimmed and lowercased: how exact titles are compared, in matching and in [`ProfileKey`].
@@ -535,7 +686,30 @@ pub fn validate(file: &ProfileFile) -> Vec<Warning> {
         }
     }
     validate_layouts(&file.layouts, &mut out);
+    validate_ignore(&file.ignore, &mut out);
     out
+}
+
+/// `bad_ignore_entry` for an entry with no non-blank field, `duplicate_ignore` for a later entry
+/// with the key of an earlier one. `data` is `{"ignore": {process?, class?}}` as written.
+fn validate_ignore(entries: &[IgnoreEntry], out: &mut Vec<Warning>) {
+    let mut keys = std::collections::HashSet::new();
+    for e in entries {
+        let mut written = serde_json::Map::new();
+        if let Some(p) = &e.process {
+            written.insert("process".into(), p.as_str().into());
+        }
+        if let Some(c) = &e.class {
+            written.insert("class".into(), c.as_str().into());
+        }
+        let data = serde_json::json!({ "ignore": written });
+        let key = IgnoreKey::of(e);
+        if key.process.is_none() && key.class.is_none() {
+            out.push(warn("bad_ignore_entry", data));
+        } else if !keys.insert(key) {
+            out.push(warn("duplicate_ignore", data));
+        }
+    }
 }
 
 /// Layout ids and island ids must be usable in a `layout/island` reference.
@@ -588,11 +762,13 @@ fn validate_layouts(layouts: &[crate::islands::Layout], out: &mut Vec<Warning>) 
 /// Whether a [`Warning::code`] is blocking.
 ///
 /// Codes that make `set_profiles` reject the write (layout codes always; profile codes only for
-/// profile keys the call wrote). `island_not_found` and `duplicate_profile` are informational.
+/// profile keys the call wrote; `bad_ignore_entry` only for ignore keys the call wrote).
+/// `island_not_found`, `duplicate_profile` and `duplicate_ignore` are informational.
 pub fn is_blocking(code: &str) -> bool {
     matches!(
         code,
         "island_overrides_monitor"
+            | "bad_ignore_entry"
             | "bad_island_ref"
             | "bad_game_resolution"
             | "bad_title"
@@ -671,6 +847,32 @@ pub fn upsert(
     file.layouts.retain(|l| !remove_layouts.contains(&l.id));
 }
 
+/// Ignore-list upsert by [`IgnoreKey`] (the first entry with the same key is replaced, unknown
+/// fields carried over like [`upsert`]; otherwise appended), then drop every entry whose key is
+/// in `remove`. `{process}` never removes `{process, class}`.
+pub fn upsert_ignore(
+    file: &mut ProfileFile,
+    add: Vec<IgnoreEntry>,
+    remove: Vec<IgnoreKey>,
+    replace_extras: bool,
+) {
+    for e in add {
+        let key = IgnoreKey::of(&e);
+        match file.ignore.iter_mut().find(|x| IgnoreKey::of(x) == key) {
+            Some(slot) => {
+                let old = std::mem::replace(slot, e);
+                if slot.extra.is_empty() && !replace_extras {
+                    slot.extra = old.extra;
+                }
+            }
+            None => file.ignore.push(e),
+        }
+    }
+    if !remove.is_empty() {
+        file.ignore.retain(|e| !remove.contains(&IgnoreKey::of(e)));
+    }
+}
+
 /// Writes version 2 durably (synced temp file + rename). The replaced file is kept as
 /// `<file>.prev` (best effort), and a v1 file is also copied to `profiles.v1.bak` (once).
 ///
@@ -733,6 +935,7 @@ pub fn load(path: &Path) -> Result<(ProfileFile, String), ProfileError> {
             version: SUPPORTED_VERSION,
             layouts: Vec::new(),
             profiles: Vec::new(),
+            ignore: Vec::new(),
             extra: serde_json::Map::new(),
         };
         save_atomic(path, &file)?;
@@ -1242,9 +1445,212 @@ mod tests {
             version: 2,
             layouts,
             profiles: Vec::new(),
+            ignore: Vec::new(),
             extra: Default::default(),
         };
         validate(&f).into_iter().map(|w| w.code).collect()
+    }
+
+    fn entry(process: Option<&str>, class: Option<&str>) -> IgnoreEntry {
+        IgnoreEntry {
+            process: process.map(Into::into),
+            class: class.map(Into::into),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn ignore_entry_matches_the_process_file_name_ignoring_case() {
+        let e = entry(Some(r"C:\Games\Game.EXE"), None);
+        assert!(e.matches("game.exe", "AnyClass"));
+        assert!(e.matches(r"D:\x\GAME.exe", ""));
+        assert!(!e.matches("other.exe", "AnyClass"));
+    }
+
+    #[test]
+    fn ignore_entry_matches_the_class_ignoring_case() {
+        let e = entry(None, Some(" UnityWndClass "));
+        assert!(e.matches("any.exe", "unitywndclass"));
+        assert!(!e.matches("any.exe", "UnityWndClass2"));
+    }
+
+    #[test]
+    fn ignore_entry_with_process_and_class_needs_both() {
+        let e = entry(Some("game.exe"), Some("Popup"));
+        assert!(e.matches("GAME.EXE", "popup"));
+        assert!(!e.matches("game.exe", "Main"));
+        assert!(!e.matches("other.exe", "Popup"));
+    }
+
+    #[test]
+    fn an_empty_ignore_entry_never_matches_and_a_blank_field_is_absent() {
+        for e in [
+            entry(None, None),
+            entry(Some(""), None),
+            entry(Some("  "), Some("\t")),
+            entry(None, Some("")),
+        ] {
+            assert!(!e.matches("", ""), "{e:?}");
+            assert!(!e.matches("a.exe", "C"), "{e:?}");
+        }
+        assert!(entry(Some(" "), Some("C")).matches("any.exe", "c"));
+    }
+
+    #[test]
+    fn built_ins_are_ignored_by_process_and_by_class() {
+        for p in [
+            "explorer.exe",
+            "dwm.exe",
+            "shellexperiencehost.exe",
+            "startmenuexperiencehost.exe",
+            "searchhost.exe",
+            "textinputhost.exe",
+            "applicationframehost.exe",
+            "systemsettings.exe",
+            "lockapp.exe",
+            "taskmgr.exe",
+            "borderless-shatter.exe",
+            "GameOverlayUI.exe",
+            "GameBar.exe",
+            "GameBarFTServer.exe",
+            r"C:\Program Files\NVIDIA\NVIDIA Share.exe",
+        ] {
+            assert!(is_ignored(&[], p, "GameClass"), "{p}");
+        }
+        for c in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+            "NotifyIconOverflowWindow",
+            "TaskListThumbnailWnd",
+            "#32768",
+            "tooltips_class32",
+            "IME",
+            "MSCTFIME UI",
+            "CEF-OSC-WIDGET",
+        ] {
+            assert!(is_ignored(&[], "game.exe", &c.to_lowercase()), "{c}");
+        }
+        assert_eq!((EXCLUDED.len(), EXCLUDED_CLASSES.len()), (15, 11));
+        assert!(!is_ignored(&[], "game.exe", "UnityWndClass"));
+        assert!(is_ignored(
+            &[entry(Some("game.exe"), None)],
+            "game.exe",
+            "UnityWndClass"
+        ));
+    }
+
+    #[test]
+    fn validate_ignore_entries() {
+        let f = parse(
+            r#"{"version":2,"ignore":[{"process":"a.exe"},{"class":" ","_x":1},
+              {"process":"A.EXE","class":null},{"process":"a.exe","class":"C"},{}]}"#,
+        )
+        .unwrap();
+        let found: Vec<(String, serde_json::Value)> =
+            validate(&f).into_iter().map(|w| (w.code, w.data)).collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "bad_ignore_entry".into(),
+                    serde_json::json!({"ignore": {"class": " "}})
+                ),
+                (
+                    "duplicate_ignore".into(),
+                    serde_json::json!({"ignore": {"process": "A.EXE"}})
+                ),
+                ("bad_ignore_entry".into(), serde_json::json!({"ignore": {}})),
+            ]
+        );
+        assert!(is_blocking("bad_ignore_entry"));
+        assert!(!is_blocking("duplicate_ignore"));
+    }
+
+    #[test]
+    fn ignore_key_normalizes_and_rejects_unknown_fields() {
+        let k: IgnoreKey =
+            serde_json::from_str(r#"{"process":" C:\\g\\Game.EXE ","class":" Unity "}"#).unwrap();
+        assert_eq!(
+            k,
+            IgnoreKey {
+                process: Some("game.exe".into()),
+                class: Some("unity".into())
+            }
+        );
+        let blank: IgnoreKey = serde_json::from_str(r#"{"process":"","class":null}"#).unwrap();
+        assert_eq!(blank, IgnoreKey::new(None, None));
+        assert!(serde_json::from_str::<IgnoreKey>(r#"{"process":"a.exe","klass":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn upsert_ignore_adds_replaces_and_removes_by_key() {
+        let mut f = parse(
+            r#"{"version":2,"ignore":[{"process":"a.exe","_k":1},{"process":"a.exe","class":"C"},
+              {"class":"D"}]}"#,
+        )
+        .unwrap();
+        upsert_ignore(
+            &mut f,
+            vec![entry(Some(r"x\A.EXE"), None), entry(None, Some("E"))],
+            vec![],
+            false,
+        );
+        assert_eq!(f.ignore.len(), 4);
+        assert_eq!(f.ignore[0].process.as_deref(), Some(r"x\A.EXE"));
+        assert_eq!(f.ignore[0].extra["_k"], 1);
+        assert_eq!(f.ignore[3], entry(None, Some("E")));
+        upsert_ignore(&mut f, vec![entry(Some("a.exe"), None)], vec![], true);
+        assert!(f.ignore[0].extra.is_empty());
+        upsert_ignore(
+            &mut f,
+            vec![],
+            vec![
+                IgnoreKey::new(Some("A.exe"), None),
+                IgnoreKey::new(None, Some("d")),
+            ],
+            false,
+        );
+        assert_eq!(
+            f.ignore,
+            [entry(Some("a.exe"), Some("C")), entry(None, Some("E"))]
+        );
+    }
+
+    #[test]
+    fn ignore_list_loads_strictly() {
+        for text in [
+            r#"{"version":2,"ignore":{}}"#,
+            r#"{"version":2,"ignore":[["a.exe"]]}"#,
+            r#"{"version":2,"ignore":[{"process":"a.exe","process":"b.exe"}]}"#,
+        ] {
+            assert!(matches!(parse(text), Err(ProfileError::Parse(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn ignore_extras_survive_a_save_and_no_list_writes_no_key() {
+        let dir = tmp_dir("ignore-save");
+        let path = dir.join("profiles.json");
+        let saved = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let (f, _) = load(&path).unwrap();
+            save_atomic(&path, &f).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        let v = saved(r#"{"version":2,"ignore":[{"process":"a.exe","_n":[1]}]}"#);
+        assert_eq!(
+            v["ignore"][0],
+            serde_json::json!({"process": "a.exe", "_n": [1]})
+        );
+        for text in [
+            r#"{"version":2,"profiles":[]}"#,
+            r#"{"version":2,"ignore":[]}"#,
+        ] {
+            assert!(saved(text).get("ignore").is_none(), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
