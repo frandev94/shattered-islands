@@ -17,7 +17,8 @@ use borderless_shatter::islands::{
     island_rect_on,
 };
 use borderless_shatter::profiles::{
-    self, MonitorChoice, Profile, ProfileError, ProfileFile, ProfileKey, SUPPORTED_VERSION,
+    self, IgnoreEntry, IgnoreKey, MonitorChoice, Profile, ProfileError, ProfileFile, ProfileKey,
+    SUPPORTED_VERSION,
 };
 use borderless_shatter::window_state::{
     EXSTYLE_REMOVE, Offsets, Rect, STYLE_REMOVE, borderless_styles, target_rect,
@@ -216,17 +217,33 @@ fn arb_profile() -> impl Strategy<Value = Profile> {
         )
 }
 
+/// Ignore entries with arbitrary text and unknown fields.
+fn arb_ignore_any() -> impl Strategy<Value = IgnoreEntry> {
+    (
+        proptest::option::of(any::<String>()),
+        proptest::option::of(any::<String>()),
+        arb_extra(),
+    )
+        .prop_map(|(process, class, extra)| IgnoreEntry {
+            process,
+            class,
+            extra,
+        })
+}
+
 fn arb_file() -> impl Strategy<Value = ProfileFile> {
     (
         0u32..=SUPPORTED_VERSION,
         vec(arb_layout_any(), 0..3),
         vec(arb_profile(), 0..3),
+        vec(arb_ignore_any(), 0..3),
         arb_extra(),
     )
-        .prop_map(|(version, layouts, profiles, extra)| ProfileFile {
+        .prop_map(|(version, layouts, profiles, ignore, extra)| ProfileFile {
             version,
             layouts,
             profiles,
+            ignore,
             extra,
         })
 }
@@ -715,6 +732,7 @@ fn file_with(layouts: Vec<Layout>, profiles: Vec<Profile>) -> ProfileFile {
         version: SUPPORTED_VERSION,
         layouts,
         profiles,
+        ignore: Vec::new(),
         extra: Default::default(),
     }
 }
@@ -967,6 +985,119 @@ proptest! {
         };
         prop_assert_eq!(ruled(&file.profiles), ruled(&ps));
     }
+
+    /// Ignore list, property 1: `is_ignored` is true iff a built-in process or class matches, or
+    /// an entry with a non-blank field whose present fields all match (process by file name,
+    /// case-insensitively). Adding entries never un-ignores a window.
+    #[test]
+    fn is_ignored_matches_the_oracle_and_only_grows(
+        user in vec(small_ignore_entry(), 0..5),
+        more in vec(small_ignore_entry(), 0..3),
+        process in prop::sample::select(WINDOW_PROCESSES),
+        class in prop::sample::select(WINDOW_CLASSES),
+    ) {
+        let got = profiles::is_ignored(&user, process, class);
+        prop_assert_eq!(got, ignored_oracle(&user, process, class));
+        if got {
+            let all: Vec<IgnoreEntry> = user.iter().chain(&more).cloned().collect();
+            prop_assert!(profiles::is_ignored(&all, process, class));
+        }
+    }
+
+    /// Ignore list, property 2: after `upsert_ignore` on a list without duplicate keys no two
+    /// entries share a key, and sending the same entries again changes nothing.
+    #[test]
+    fn upsert_ignore_keeps_keys_unique_and_is_idempotent(
+        old in vec(small_ignore_entry(), 0..6),
+        sent in vec(small_ignore_entry(), 0..4),
+        replace in any::<bool>(),
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        let mut file = file_with(vec![], vec![]);
+        file.ignore = old.into_iter().filter(|e| seen.insert(IgnoreKey::of(e))).collect();
+        profiles::upsert_ignore(&mut file, sent.clone(), vec![], replace);
+        let keys: Vec<IgnoreKey> = file.ignore.iter().map(IgnoreKey::of).collect();
+        let unique: std::collections::HashSet<&IgnoreKey> = keys.iter().collect();
+        prop_assert_eq!(unique.len(), keys.len());
+        let once = file.clone();
+        profiles::upsert_ignore(&mut file, sent, vec![], replace);
+        prop_assert_eq!(file, once);
+    }
+
+    /// Ignore list, property 3: `remove_ignore` of a key leaves every other entry, in order, and
+    /// never deletes another key (`{process}` never deletes `{process, class}`).
+    #[test]
+    fn remove_ignore_drops_exactly_that_key(
+        entries in vec(small_ignore_entry(), 0..8),
+        key in small_ignore_entry().prop_map(|e| IgnoreKey::of(&e)),
+    ) {
+        let mut file = file_with(vec![], vec![]);
+        file.ignore = entries.clone();
+        profiles::upsert_ignore(&mut file, vec![], vec![key.clone()], false);
+        let kept: Vec<IgnoreEntry> =
+            entries.into_iter().filter(|e| IgnoreKey::of(e) != key).collect();
+        prop_assert_eq!(&file.ignore, &kept);
+    }
+}
+
+const WINDOW_PROCESSES: &[&str] = &[
+    "a.exe",
+    "A.EXE",
+    r"C:\g\a.exe",
+    "b.exe",
+    "explorer.exe",
+    "GameBar.exe",
+];
+const WINDOW_CLASSES: &[&str] = &["c", "C", "D", "progman", "x", ""];
+
+/// Ignore entries over a small alphabet (paths, case, blanks), so keys and matches collide often.
+fn small_ignore_entry() -> impl Strategy<Value = IgnoreEntry> {
+    let process = prop::sample::select(vec![
+        "a.exe",
+        "A.EXE",
+        " a.exe ",
+        r"D:\x\a.exe",
+        "b.exe",
+        "",
+        " ",
+    ]);
+    let class = prop::sample::select(vec!["C", "c", " C ", "D", "Progman", "", " "]);
+    (
+        proptest::option::of(process),
+        proptest::option::of(class),
+        proptest::option::of(Just(json!(1))),
+    )
+        .prop_map(|(process, class, note)| IgnoreEntry {
+            process: process.map(str::to_owned),
+            class: class.map(str::to_owned),
+            extra: note.map(|n| ("_n".to_owned(), n)).into_iter().collect(),
+        })
+}
+
+/// Oracle for `is_ignored`, written from the README rules.
+fn ignored_oracle(user: &[IgnoreEntry], process: &str, class: &str) -> bool {
+    let name = |s: &str| {
+        s.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(s)
+            .trim()
+            .to_lowercase()
+    };
+    let field = |s: &Option<String>, f: &dyn Fn(&str) -> String| {
+        s.as_deref().map(f).filter(|v| !v.is_empty())
+    };
+    let lower = |s: &str| s.trim().to_lowercase();
+    let builtin = profiles::EXCLUDED.iter().any(|p| *p == name(process))
+        || profiles::EXCLUDED_CLASSES
+            .iter()
+            .any(|c| c.to_lowercase() == class.to_lowercase());
+    builtin
+        || user.iter().any(|e| {
+            let (p, c) = (field(&e.process, &name), field(&e.class, &lower));
+            (p.is_some() || c.is_some())
+                && p.is_none_or(|p| p == name(process))
+                && c.is_none_or(|c| c == class.to_lowercase())
+        })
 }
 
 const PROCESSES: &[&str] = &["a.exe", "A.EXE", "b.exe", "explorer.exe"];
@@ -1106,14 +1237,16 @@ fn arb_list_windows() -> impl Strategy<Value = ListWindowsParams> {
         proptest::option::of(any::<String>()),
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
     )
-        .prop_map(
-            |(process, include_hidden, only_managed)| ListWindowsParams {
+        .prop_map(|(process, include_hidden, only_managed, include_ignored)| {
+            ListWindowsParams {
                 process,
                 include_hidden,
                 only_managed,
-            },
-        )
+                include_ignored,
+            }
+        })
 }
 
 fn arb_apply() -> impl Strategy<Value = ApplyParams> {
@@ -1188,16 +1321,30 @@ fn arb_set_profiles() -> impl Strategy<Value = SetProfilesParams> {
         proptest::option::of(vec(arb_layout_any(), 0..3)),
         proptest::option::of(vec(arb_key(), 0..3)),
         vec(any::<String>(), 0..3),
+        proptest::option::of(vec(arb_ignore_any(), 0..3)),
+        // A `remove_ignore` item, normalized like the resident reads it.
+        proptest::option::of(vec(arb_ignore_any().prop_map(|e| IgnoreKey::of(&e)), 0..3)),
         proptest::option::of(any::<String>()),
         any::<bool>(),
     )
         .prop_map(
-            |(profiles, layouts, remove, remove_layouts, expected_revision, replace_extras)| {
+            |(
+                profiles,
+                layouts,
+                remove,
+                remove_layouts,
+                ignore,
+                remove_ignore,
+                expected_revision,
+                replace_extras,
+            )| {
                 SetProfilesParams {
                     profiles,
                     layouts,
                     remove,
                     remove_layouts,
+                    ignore,
+                    remove_ignore,
                     expected_revision,
                     replace_extras,
                 }

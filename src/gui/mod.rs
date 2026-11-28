@@ -71,6 +71,7 @@
 mod diagnose_view;
 pub mod editor_model;
 mod editor_view;
+mod ignore_list;
 mod islands_view;
 pub mod monitor_preview;
 mod profiles_view;

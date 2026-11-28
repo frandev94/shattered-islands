@@ -977,6 +977,7 @@ mod tests {
             maximized: false,
             minimized: false,
             managed: false,
+            ignored: false,
             island: None,
         }
     }

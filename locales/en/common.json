@@ -8,7 +8,7 @@
   "common.error.ambiguous_window": "Several windows match. Pick a specific one.",
   "common.error.window_gone": "The window no longer exists.",
   "common.error.access_denied": "That window can't be changed: it runs as administrator.",
-  "common.error.excluded_process": "That process is excluded and is left alone.",
+  "common.error.excluded_process": "That window is on the ignore list and is left alone.",
   "common.error.island_not_found": "The island no longer exists.",
   "common.error.monitor_unavailable": "The monitor for that island is not available.",
   "common.error.profile_error": "The profiles file could not be read.",

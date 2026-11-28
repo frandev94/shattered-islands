@@ -166,7 +166,7 @@ fn hello_and_protocol_errors() {
     let mut h = Harness::new("hello_and_protocol_errors");
     let mut c = h.start_resident();
     let hi = hello(&mut c);
-    assert_eq!(hi.protocol, 3);
+    assert_eq!(hi.protocol, 4);
     assert_eq!(hi.pid, h.resident_pid());
     assert_eq!(hi.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(hi.profiles_revision.len(), 64);
@@ -200,7 +200,7 @@ fn hello_and_protocol_errors() {
     assert_eq!(v["error"]["code"], "invalid_json", "{v}");
     let v = exchange("{\"id\":\"abc\",\"method\":\"hello\"}\n");
     assert_eq!(v["id"], "abc", "{v}");
-    assert_eq!(v["result"]["protocol"], 3, "{v}");
+    assert_eq!(v["result"]["protocol"], 4, "{v}");
     // A repeated key is `invalid_params`; a repeated `id` is answered with id 0.
     let v = exchange("{\"id\":5,\"id\":6,\"method\":\"hello\"}\n");
     assert_eq!(v["id"], 0, "{v}");
@@ -1418,4 +1418,139 @@ fn restore_all_restores_title_matched_windows() {
     assert_eq!(snap(exact.hwnd), exact.orig);
     assert_eq!(snap(regex.hwnd), regex.orig);
     assert!(managed_hwnds(&mut c).is_empty());
+}
+
+// ------------------------------------------------------------------- ignore list
+
+fn list_testwins(
+    c: &mut Client,
+    include_ignored: bool,
+) -> Vec<borderless_shatter::ipc::WindowInfo> {
+    let r: ListWindowsResult = call(
+        c,
+        "list_windows",
+        json!({ "process": "testwin.exe", "include_ignored": include_ignored }),
+    );
+    r.windows
+}
+
+fn listed_as(c: &mut Client, w: &TestWin, include_ignored: bool) -> Option<(bool, bool)> {
+    list_testwins(c, include_ignored)
+        .into_iter()
+        .find(|i| i.hwnd == w.hwnd)
+        .map(|i| (i.managed, i.ignored))
+}
+
+fn ignore(c: &mut Client, entry: Value) {
+    set_profiles(c, json!({ "ignore": [entry] }));
+}
+
+fn unignore(c: &mut Client, key: Value) {
+    set_profiles(c, json!({ "remove_ignore": [key] }));
+}
+
+/// Creates real windows (resident + testwin); see module docs.
+///
+/// An ignored window (by process, then by class) is hidden from `list_windows`, refused by
+/// `apply` and `diagnose`, and untouched; removing the entry brings it back.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn ignored_window_is_hidden_and_refused() {
+    let (_h, mut c, w) = setup("ignored_window_is_hidden_and_refused", NOTEPAD);
+    assert_eq!(listed_as(&mut c, &w, false), Some((false, false)));
+
+    for (entry, key) in [
+        (
+            json!({ "process": "testwin.exe" }),
+            json!({ "process": "testwin.exe" }),
+        ),
+        (
+            json!({ "class": "ShatterTestWin" }),
+            json!({ "class": "ShatterTestWin" }),
+        ),
+    ] {
+        ignore(&mut c, entry.clone());
+        assert!(get_profiles(&mut c).ignore.iter().any(|e| {
+            e.process == entry["process"].as_str().map(str::to_owned)
+                && e.class == entry["class"].as_str().map(str::to_owned)
+        }));
+        assert_eq!(listed_as(&mut c, &w, false), None, "{entry}");
+        assert_eq!(listed_as(&mut c, &w, true), Some((false, true)), "{entry}");
+
+        let r: ApplyResult = call(
+            &mut c,
+            "apply",
+            json!({ "window": { "hwnd": w.hwnd }, "island": LEFT }),
+        );
+        assert!(!r.applied, "{entry}");
+        assert_eq!(r.reason.as_deref(), Some("excluded"), "{entry}");
+        assert_eq!(snap(w.hwnd), w.orig, "{entry}");
+        let e = call_err(
+            &mut c,
+            "diagnose",
+            json!({ "window": { "hwnd": w.hwnd }, "island": LEFT }),
+        );
+        assert_eq!(e.code, ErrorCode::ExcludedProcess, "{entry}");
+
+        unignore(&mut c, key);
+        assert_eq!(
+            listed_as(&mut c, &w, false),
+            Some((false, false)),
+            "{entry}"
+        );
+    }
+    assert!(get_profiles(&mut c).ignore.is_empty());
+}
+
+/// Creates real windows (resident + 2 testwin); see module docs.
+///
+/// An ignored window that matches a profile is never auto-applied; once the entry is removed,
+/// a new window is (control).
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn ignored_window_gets_no_auto_apply() {
+    let mut h = Harness::new("ignored_window_gets_no_auto_apply");
+    h.write_profiles(
+        &json!({
+            "version": 2,
+            "profiles": [{ "process": "testwin.exe", "island": LEFT }],
+            "ignore": [{ "process": "testwin.exe" }],
+        })
+        .to_string(),
+    );
+    let mut c = h.start_resident();
+    let ignored = h.testwin(NOTEPAD);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!managed(&mut c, &ignored));
+    assert_eq!(snap(ignored.hwnd), ignored.orig);
+
+    unignore(&mut c, json!({ "process": "testwin.exe" }));
+    let control = h.testwin(NOTEPAD);
+    wait_managed(&mut c, &control);
+    assert_eq!(island_of(&mut c, &control).as_deref(), Some(LEFT));
+}
+
+/// Creates real windows (resident + testwin); see module docs.
+///
+/// Ignoring a managed window changes nothing: it stays listed and managed, `apply` is refused,
+/// `restore` is exact, and afterwards it is hidden like any ignored window.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn managed_window_stays_managed_after_ignore_and_restores() {
+    let (_h, mut c, w) = setup(
+        "managed_window_stays_managed_after_ignore_and_restores",
+        NOTEPAD,
+    );
+    let placed = place(&mut c, w.hwnd, LEFT);
+    assert!(placed.applied, "{placed:?}");
+
+    ignore(&mut c, json!({ "process": "testwin.exe" }));
+    assert_eq!(listed_as(&mut c, &w, false), Some((true, true)));
+    let r = place(&mut c, w.hwnd, RIGHT);
+    assert!(!r.applied);
+    assert_eq!(r.reason.as_deref(), Some("excluded"));
+    assert!(managed(&mut c, &w));
+
+    expect_restored(&mut c, &w);
+    assert_eq!(listed_as(&mut c, &w, false), None);
 }

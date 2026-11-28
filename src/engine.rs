@@ -111,6 +111,12 @@ fn base_name(s: &str) -> &str {
     s.rsplit(['\\', '/']).next().unwrap_or(s)
 }
 
+/// Whether `list_windows` reports a window: an ignored one only when it is managed (so it can
+/// be restored) or the caller asked for `include_ignored`.
+fn listed(ignored: bool, managed: bool, include_ignored: bool) -> bool {
+    !ignored || managed || include_ignored
+}
+
 fn warning(code: &str, data: Value) -> Warning {
     Warning {
         code: code.into(),
@@ -194,6 +200,7 @@ fn empty_profiles() -> ProfileFile {
         version: profiles::SUPPORTED_VERSION,
         layouts: vec![],
         profiles: vec![],
+        ignore: vec![],
         extra: Default::default(),
     }
 }
@@ -915,6 +922,10 @@ impl Engine {
         ) else {
             return;
         };
+        // A profile is not enough: an ignored window (built-in or user list) is left alone.
+        if profiles::is_ignored(&self.profiles.ignore, &name, &win32::window_class(h)) {
+            return;
+        }
         let plan = auto_plan(p);
         if auto_candidate(h) {
             self.apply_auto(h, plan);
@@ -1279,7 +1290,8 @@ impl Engine {
         }
         let pid = win32::window_pid(h);
         let process = win32::process_name_of(h).map_err(|e| w32(&e, pid))?;
-        let excluded = profiles::is_excluded(&process);
+        let excluded =
+            profiles::is_ignored(&self.profiles.ignore, &process, &win32::window_class(h));
         let visible = win32::is_top_level(h) && win32::is_visible(h);
         let managed = self.managed.contains_key(&raw);
         if self.diags.iter().any(|d| d.raw == raw)
@@ -1573,10 +1585,10 @@ impl Engine {
         let raw = win32::hwnd_to_isize(h);
         let pid = win32::window_pid(h);
         let process = win32::process_name_of(h).map_err(|e| w32(&e, pid))?;
-        if profiles::is_excluded(&process) {
+        if profiles::is_ignored(&self.profiles.ignore, &process, &win32::window_class(h)) {
             return Err(err(
                 ErrorCode::ExcludedProcess,
-                format!("{process} is on the exclusion list"),
+                format!("{process} is on the ignore list"),
             ));
         }
         if !(win32::is_top_level(h) && win32::is_visible(h)) {
@@ -1878,6 +1890,11 @@ impl Engine {
             {
                 continue;
             }
+            let class = win32::window_class(h);
+            let ignored = profiles::is_ignored(&self.profiles.ignore, &process, &class);
+            if !listed(ignored, managed.is_some(), p.include_ignored) {
+                continue;
+            }
             let (Ok((style, exstyle)), Ok(rect)) = (win32::get_styles(h), win32::window_rect(h))
             else {
                 continue;
@@ -1892,7 +1909,7 @@ impl Engine {
                 pid,
                 process,
                 title: win32::window_title(h),
-                class: win32::window_class(h),
+                class,
                 visible: win32::is_visible(h),
                 style: ipc::hex(style),
                 exstyle: ipc::hex(exstyle),
@@ -1908,6 +1925,7 @@ impl Engine {
                 maximized: win32::is_zoomed(h),
                 minimized: win32::is_iconic(h),
                 managed: managed.is_some(),
+                ignored,
                 island: managed.and_then(|m| m.island.clone()),
             });
         }
@@ -1972,6 +1990,7 @@ impl Engine {
             version: file.version,
             profiles: file.profiles.clone(),
             layouts: file.layouts.clone(),
+            ignore: file.ignore.clone(),
             warnings: profiles::validate(&file),
         };
         if revision != self.profiles_revision {
@@ -2007,12 +2026,24 @@ impl Engine {
             p.profiles.iter().flatten().map(ProfileKey::of).collect();
         let upserted_layouts: HashSet<String> =
             p.layouts.iter().flatten().map(|l| l.id.clone()).collect();
+        let upserted_ignore: HashSet<profiles::IgnoreKey> = p
+            .ignore
+            .iter()
+            .flatten()
+            .map(profiles::IgnoreKey::of)
+            .collect();
         profiles::upsert(
             &mut file,
             p.profiles.unwrap_or_default(),
             p.layouts.unwrap_or_default(),
             p.remove.unwrap_or_default(),
             p.remove_layouts,
+            p.replace_extras,
+        );
+        profiles::upsert_ignore(
+            &mut file,
+            p.ignore.unwrap_or_default(),
+            p.remove_ignore.unwrap_or_default(),
             p.replace_extras,
         );
         let warnings = profiles::validate(&file);
@@ -2030,11 +2061,20 @@ impl Engine {
                                 rule("title_regex"),
                             ))
                         }
-                        None => w
-                            .data
-                            .get("layout")
-                            .and_then(Value::as_str)
-                            .is_some_and(|l| upserted_layouts.contains(l)),
+                        None => match w.data.get("ignore") {
+                            Some(i) => {
+                                let field = |k: &str| i.get(k).and_then(Value::as_str);
+                                upserted_ignore.contains(&profiles::IgnoreKey::new(
+                                    field("process"),
+                                    field("class"),
+                                ))
+                            }
+                            None => w
+                                .data
+                                .get("layout")
+                                .and_then(Value::as_str)
+                                .is_some_and(|l| upserted_layouts.contains(l)),
+                        },
                     }
             })
             .collect();
@@ -2135,6 +2175,7 @@ mod tests {
             version: profiles::SUPPORTED_VERSION,
             layouts: vec![],
             profiles,
+            ignore: vec![],
             extra: Default::default(),
         }
     }
@@ -2529,6 +2570,7 @@ mod tests {
         assert!(!res.restored);
         assert!(engine.managed.is_empty());
         assert_eq!(win32::get_styles(h).unwrap(), before);
+        ignored_window_is_refused_by_apply_place_and_diagnose(h);
     }
 
     const SET_PROFILES_FILE: &str = r#"{"version":2,
@@ -2763,5 +2805,125 @@ mod tests {
         assert_eq!(v["profiles"][0]["_p"], 1);
         assert_eq!(v["layouts"][1]["_u"], 1);
         assert_eq!(v["profiles"][1]["_b"], 1);
+    }
+
+    #[test]
+    fn set_profiles_adds_an_ignore_entry_and_returns_the_saved_revision() {
+        let (res, bytes) = set_profiles_call(
+            "ignore-add",
+            r#"{"ignore":[{"process":"Game.exe","_n":1},{"class":"UnityWndClass"}]}"#,
+        );
+        let r = res.unwrap();
+        assert_eq!(r.revision, profiles::revision(&bytes));
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            v["ignore"],
+            json!([{"process": "Game.exe", "_n": 1}, {"class": "UnityWndClass"}])
+        );
+        assert_eq!(v["version"], 2);
+    }
+
+    #[test]
+    fn set_profiles_rejects_a_bad_ignore_entry_it_wrote_and_leaves_the_file() {
+        let (res, bytes) = set_profiles_call("ignore-bad", r#"{"ignore":[{"process":" "}]}"#);
+        let e = res.unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProfileError);
+        let data = e.data.unwrap();
+        assert_eq!(codes(&data["warnings"]), ["bad_ignore_entry"]);
+        assert_eq!(
+            data["warnings"][0]["data"],
+            json!({"ignore": {"process": " "}})
+        );
+        assert_eq!(bytes, SET_PROFILES_FILE.as_bytes());
+    }
+
+    #[test]
+    fn a_bad_ignore_entry_already_on_disk_only_warns() {
+        const OLD: &str = r#"{"version":2,"ignore":[{},{"class":"C"},{"class":"c"}]}"#;
+        let (res, bytes) =
+            set_profiles_call_on("ignore-old", OLD, r#"{"ignore":[{"process":"a.exe"}]}"#);
+        let r = res.unwrap();
+        assert_eq!(
+            codes(&json!(r.warnings)),
+            ["bad_ignore_entry", "duplicate_ignore"]
+        );
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ignore"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn set_profiles_remove_ignore_deletes_only_that_key() {
+        const OLD: &str = r#"{"version":2,"ignore":[{"process":"a.exe"},
+          {"process":"a.exe","class":"C"},{"class":"D"}]}"#;
+        let (res, bytes) = set_profiles_call_on(
+            "ignore-rm",
+            OLD,
+            r#"{"remove_ignore":[{"process":"A.EXE"},{"class":"d"}]}"#,
+        );
+        res.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ignore"], json!([{"process": "a.exe", "class": "C"}]));
+    }
+
+    #[test]
+    fn set_profiles_without_ignore_writes_no_ignore_key() {
+        let (res, bytes) =
+            set_profiles_call("ignore-none", r#"{"profiles":[{"process":"c.exe"}]}"#);
+        res.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v.get("ignore").is_none());
+    }
+
+    #[test]
+    fn list_windows_hides_only_unmanaged_ignored_windows_unless_asked() {
+        // (ignored, managed, include_ignored) → listed
+        assert!(listed(false, false, false));
+        assert!(!listed(true, false, false));
+        assert!(listed(true, true, false));
+        assert!(listed(true, false, true));
+    }
+
+    /// Lesson of #79: the list reaches the engine through `set_profiles`, and `apply`, `place`
+    /// and `diagnose` refuse `h` (a message-only window of this process), by process and by
+    /// class. Called from the test that owns the window: its class registers once per process.
+    fn ignored_window_is_refused_by_apply_place_and_diagnose(h: HWND) {
+        let raw = win32::hwnd_to_isize(h);
+        let before = win32::get_styles(h).unwrap();
+        let process = win32::process_name_of(h).unwrap();
+        let class = win32::window_class(h);
+        let window = json!({"hwnd": raw});
+        for (tag, entry) in [
+            ("process", json!({"process": process})),
+            ("class", json!({"class": class})),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("bs-engine-ignored-{tag}-{}", std::process::id()));
+            let mut e = bare_engine();
+            e.profiles_path = Some(dir.join("profiles.json"));
+            // Not ignored yet: the hidden window fails later, so the filter comes first.
+            let res = ipc_reply(&mut e, "apply", json!({ "window": window }));
+            assert_eq!(res.error.unwrap().code, ErrorCode::WindowNotFound, "{tag}");
+            let set = ipc_reply(&mut e, "set_profiles", json!({ "ignore": [entry] }));
+            assert!(set.error.is_none(), "{tag}: {:?}", set.error);
+            for (method, params) in [
+                ("apply", json!({ "window": window })),
+                (
+                    "place",
+                    json!({ "window": window, "island": "halves-16-9/left" }),
+                ),
+            ] {
+                let r = ipc_reply(&mut e, method, params).result;
+                let r = r.unwrap_or_else(|| panic!("{tag} {method}: no result"));
+                assert_eq!(
+                    (&r["applied"], &r["reason"]),
+                    (&json!(false), &json!("excluded")),
+                    "{tag} {method}"
+                );
+            }
+            let res = ipc_reply(&mut e, "diagnose", json!({ "window": window }));
+            assert_eq!(res.error.unwrap().code, ErrorCode::ExcludedProcess, "{tag}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        assert!(win32::get_styles(h).unwrap() == before);
     }
 }

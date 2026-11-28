@@ -29,12 +29,12 @@ use serde_json::Value;
 
 use crate::diagnose::{Latencies, Recommendation, Verdict};
 use crate::islands::{Layout, MonitorInfo, MonitorSel, Size};
-use crate::profiles::{Profile, ProfileKey, Warning};
+use crate::profiles::{IgnoreEntry, IgnoreKey, Profile, ProfileKey, Warning};
 use crate::win32::DpiAwareness;
 use crate::window_state::{Offsets, Rect};
 
 /// Protocol revision returned by `hello`; clients must refuse a different one.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// The protocol a `hello` declares when it is not ours (`None`: same revision). The single
 /// comparison CLI, MCP and the panel share; it reads only `protocol`, so another change to the
 /// `hello` shape never reads as "not running".
@@ -162,7 +162,7 @@ pub enum ErrorCode {
     WindowGone,
     /// The window belongs to a process the engine may not modify (e.g. elevated).
     AccessDenied,
-    /// The process is on the exclusion list and is never managed.
+    /// The window is on the ignore list (built-in or the user's) and is never managed.
     ExcludedProcess,
     /// The `layout/island` reference does not resolve.
     IslandNotFound,
@@ -576,6 +576,10 @@ pub struct ListWindowsParams {
     #[serde(default)]
     /// Only windows currently placed by the engine. Default false.
     pub only_managed: bool,
+    #[serde(default)]
+    /// Also list windows on the ignore list that the engine does not manage (managed ones are
+    /// always listed). Default false.
+    pub include_ignored: bool,
 }
 
 /// Client-area size in physical pixels.
@@ -633,6 +637,8 @@ pub struct WindowInfo {
     pub minimized: bool,
     /// Whether the engine currently holds a restore state for it.
     pub managed: bool,
+    /// Whether the window is on the ignore list (built-in or the user's).
+    pub ignored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// `layout/island` the window occupies, if any.
     pub island: Option<String>,
@@ -677,7 +683,8 @@ pub struct ApplyParams {
 pub struct ApplyResult {
     /// Whether the window was changed.
     pub applied: bool,
-    /// `"already_placed"` or `"excluded"` when `applied` is false.
+    /// `"already_placed"` or `"excluded"` (the window is on the ignore list) when `applied` is
+    /// false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Window handle.
@@ -806,6 +813,8 @@ pub struct GetProfilesResult {
     pub profiles: Vec<Profile>,
     /// User layouts (presets excluded).
     pub layouts: Vec<Layout>,
+    /// The user's ignore list (the built-in one is not included).
+    pub ignore: Vec<IgnoreEntry>,
     /// Validation findings.
     pub warnings: Vec<Warning>,
 }
@@ -828,6 +837,12 @@ pub struct SetProfilesParams {
     /// Layout ids to delete.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove_layouts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Ignore-list entries to insert or replace, by [`IgnoreKey`] (process file name and class).
+    pub ignore: Option<Vec<IgnoreEntry>>,
+    /// Ignore-list entries to delete, by key `{process?, class?}`; any other field is rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_ignore: Option<Vec<IgnoreKey>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Reject with `revision_conflict` unless the file still has this revision.
     pub expected_revision: Option<String>,
@@ -1387,6 +1402,56 @@ mod tests {
     }
 
     #[test]
+    fn ignore_lists_are_strict() {
+        rejected::<SetProfilesParams>(json!({"ignore": [["a.exe"]]}), "/ignore/0");
+        rejected::<SetProfilesParams>(json!({"remove_ignore": [["a.exe"]]}), "/remove_ignore/0");
+        rejected::<SetProfilesParams>(
+            json!({"ignore": [{"process": "a.exe", "class": ["x"]}]}),
+            "/ignore/0/class",
+        );
+        for bad in [
+            json!({"remove_ignore": [{"process": "a.exe", "klass": "x"}]}),
+            json!({"remove_ignore": ["a.exe"]}),
+            json!({"ignore": {}}),
+        ] {
+            assert_eq!(
+                parse_params::<SetProfilesParams>(bad.clone())
+                    .expect_err(&bad.to_string())
+                    .code,
+                ErrorCode::InvalidParams
+            );
+        }
+        let p: SetProfilesParams = accepted(json!({
+            "ignore": [{"process": "Game.exe", "class": null, "_x": [1]}, {"class": "C"}],
+            "remove_ignore": [{"process": r"C:\g\B.EXE"}, {"class": " D ", "process": null}]
+        }));
+        let ignore = p.ignore.expect("ignore");
+        assert_eq!(
+            (ignore[0].process.as_deref(), ignore[0].class.as_deref()),
+            (Some("Game.exe"), None)
+        );
+        assert_eq!(ignore[0].extra["_x"], json!([1]));
+        assert_eq!(
+            p.remove_ignore,
+            Some(vec![
+                IgnoreKey::new(Some("b.exe"), None),
+                IgnoreKey::new(None, Some("d")),
+            ])
+        );
+        let none: SetProfilesParams = accepted(json!({"ignore": null, "remove_ignore": null}));
+        assert_eq!((none.ignore, none.remove_ignore), (None, None));
+    }
+
+    #[test]
+    fn list_windows_include_ignored_defaults_to_false() {
+        let p: ListWindowsParams = accepted(json!({}));
+        assert!(!p.include_ignored);
+        let p: ListWindowsParams = accepted(json!({"include_ignored": true}));
+        assert!(p.include_ignored);
+        assert!(parse_params::<ListWindowsParams>(json!({"include_ignored": null})).is_err());
+    }
+
+    #[test]
     fn pointer_escapes_tilde_and_slash() {
         #[derive(Debug, Deserialize, JsonSchema)]
         struct Odd {
@@ -1523,9 +1588,9 @@ mod tests {
     fn params_roundtrip() {
         roundtrip::<HelloParams>(json!({}));
         roundtrip::<WindowRef>(json!({"process": "PWAAT.exe", "title": "x"}));
-        roundtrip::<ListWindowsParams>(
-            json!({"process": "a.exe", "include_hidden": true, "only_managed": false}),
-        );
+        roundtrip::<ListWindowsParams>(json!({
+            "process": "a.exe", "include_hidden": true, "only_managed": false, "include_ignored": true
+        }));
         roundtrip::<ApplyParams>(json!({
             "window": {"hwnd": 197934},
             "island": "halves-16-9/right",
@@ -1539,7 +1604,9 @@ mod tests {
         }));
         roundtrip::<RestoreParams>(json!({"window": {"hwnd": 1}}));
         roundtrip::<SetProfilesParams>(json!({
-            "remove": ["a.exe"], "remove_layouts": ["l"], "expected_revision": "abc"
+            "remove": ["a.exe"], "remove_layouts": ["l"], "expected_revision": "abc",
+            "ignore": [{"process": "Game.exe", "_x": 1}, {"class": "C"}],
+            "remove_ignore": [{"process": "b.exe", "class": "d"}]
         }));
         roundtrip::<DiagnoseParams>(json!({
             "window": {"hwnd": 1}, "island": "l/i", "monitor": 1, "observe_ms": 3000, "keep": true
@@ -1569,7 +1636,8 @@ mod tests {
                          "islands": [{"id": "i", "rect": rect(0, 0, 5, 5), "occupants": [1]}]}]
         }));
         roundtrip::<GetProfilesResult>(json!({
-            "path": "C:\\p.json", "revision": "ab", "version": 2, "profiles": [], "layouts": [], "warnings": []
+            "path": "C:\\p.json", "revision": "ab", "version": 2, "profiles": [], "layouts": [],
+            "ignore": [{"class": "C"}], "warnings": []
         }));
         roundtrip::<SetProfilesResult>(json!({"revision": "ab", "warnings": []}));
         roundtrip::<ListWindowsResult>(json!({"windows": [{
@@ -1577,7 +1645,8 @@ mod tests {
             "style": hex(0x9400_0000), "exstyle": hex(0), "rect": rect(0, 0, 4, 4),
             "client": {"w": 4, "h": 4}, "monitor": {"index": 0, "device": "\\\\.\\DISPLAY1"},
             "dpi": 96, "dpi_awareness": "per_monitor_v2", "elevated": null,
-            "maximized": false, "minimized": false, "managed": true, "island": "l/i"
+            "maximized": false, "minimized": false, "managed": true, "ignored": true,
+            "island": "l/i"
         }]}));
         // `Latencies`/`Recommendation` belong to `diagnose`: only require a stable re-encode.
         stable::<DiagnoseResult>(json!({

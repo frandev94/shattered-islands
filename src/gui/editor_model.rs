@@ -1940,7 +1940,7 @@ mod tests {
         ) {
             let monitors = monitors();
             prop_assert_eq!(build_payload(&draft, &draft, "r", &monitors), None);
-            let mut file = ProfileFile { version: 2, layouts: saved.clone(), profiles: vec![], extra: Default::default() };
+            let mut file = ProfileFile { version: 2, layouts: saved.clone(), profiles: vec![], ignore: vec![], extra: Default::default() };
             if let Some(p) = build_payload(&saved, &draft, "r", &monitors) {
                 prop_assert_eq!(p.expected_revision.as_deref(), Some("r"));
                 upsert(&mut file, vec![], p.layouts.unwrap_or_default(), vec![], p.remove_layouts, p.replace_extras);

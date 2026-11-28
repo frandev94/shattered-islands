@@ -8,7 +8,7 @@
   "common.error.ambiguous_window": "Hay varias ventanas posibles. Elige una concreta.",
   "common.error.window_gone": "La ventana ya no existe.",
   "common.error.access_denied": "No se puede modificar esa ventana: se ejecuta como administrador.",
-  "common.error.excluded_process": "Ese proceso está excluido y no se toca.",
+  "common.error.excluded_process": "Esa ventana está en la lista de ignorados y no se toca.",
   "common.error.island_not_found": "La isla ya no existe.",
   "common.error.monitor_unavailable": "El monitor de esa isla no está disponible.",
   "common.error.profile_error": "No se pudo leer el fichero de perfiles.",
