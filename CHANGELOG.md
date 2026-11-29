@@ -2,6 +2,16 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.14] - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- *(gui)* Keep the profile editor's Save and Cancel on screen
+
+### 🧪 Testing
+
+- *(e2e)* Keep testwin's warscape preset in the game's reaction order
+
 ## [0.2.13] - 2026-11-29
 
 ### 🐛 Bug Fixes

@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "borderless-shatter"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "anyhow",
  "gpui-base",
