@@ -356,7 +356,14 @@ fn react(hwnd: HWND, kind: usize, delay: u32) {
     }
 }
 
+/// Run reaction `kind`. The style revert never overtakes a pending size reaction: the real game
+/// forces the size ~2 ms after our `SetWindowPos` and the style ~8 ms after our style write, so it
+/// answers size first. `SetTimer` ticks at ~15.6 ms and both timers are re-armed on every change,
+/// so left alone the two fire in either order and the guard can see only the style revert.
 fn fire(hwnd: HWND, kind: usize) {
+    if kind == T_REVERT && ST.with(|s| s.armed[T_FORCE - 1].get().is_some()) {
+        fire(hwnd, T_FORCE);
+    }
     // SAFETY: hwnd is live; killing an unarmed timer just fails.
     unsafe { _ = KillTimer(Some(hwnd), kind) };
     let waited = ST
