@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.13] - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- *(gui)* Translate panel errors when they are shown
+
 ## [0.2.12] - 2026-11-29
 
 ### 🚀 Features
