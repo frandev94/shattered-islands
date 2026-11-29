@@ -47,9 +47,14 @@ pub struct StoredEntry {
 }
 
 /// File layout; the wrapper leaves room for future fields without breaking old files.
-#[derive(Serialize, Deserialize)]
-struct File {
-    entries: Vec<StoredEntry>,
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stored {
+    pub entries: Vec<StoredEntry>,
+    /// The clip that was in force before the resident confined the cursor, written before the
+    /// clip is set and cleared when it is given back: still set at startup means the resident
+    /// died while the mouse was locked. Absent in files written before `clip_cursor`.
+    #[serde(default)]
+    pub cursor_clipped: Option<Rect>,
 }
 
 pub struct StateStore {
@@ -75,10 +80,10 @@ impl StateStore {
     }
 
     /// A missing file means nothing is stored.
-    pub fn load(&self) -> Result<Vec<StoredEntry>, StoreError> {
+    pub fn load(&self) -> Result<Stored, StoreError> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::default()),
             Err(source) => {
                 return Err(StoreError::Io {
                     path: self.path.clone(),
@@ -86,16 +91,14 @@ impl StateStore {
                 });
             }
         };
-        serde_json::from_str::<File>(&text)
-            .map(|f| f.entries)
-            .map_err(|source| StoreError::Parse {
-                path: self.path.clone(),
-                source,
-            })
+        serde_json::from_str::<Stored>(&text).map_err(|source| StoreError::Parse {
+            path: self.path.clone(),
+            source,
+        })
     }
 
     /// Replaces the file through a synced temp file, so readers never see a torn file.
-    pub fn save(&self, entries: &[StoredEntry]) -> Result<(), StoreError> {
+    pub fn save(&self, stored: &Stored) -> Result<(), StoreError> {
         let io = |source: std::io::Error| StoreError::Io {
             path: self.path.clone(),
             source,
@@ -103,10 +106,7 @@ impl StateStore {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        let json = serde_json::to_string_pretty(&File {
-            entries: entries.to_vec(),
-        })
-        .map_err(|source| StoreError::Parse {
+        let json = serde_json::to_string_pretty(stored).map_err(|source| StoreError::Parse {
             path: self.path.clone(),
             source,
         })?;
@@ -157,6 +157,13 @@ mod tests {
         }
     }
 
+    fn stored(entries: Vec<StoredEntry>) -> Stored {
+        Stored {
+            entries,
+            cursor_clipped: None,
+        }
+    }
+
     #[test]
     fn state_file_follows_the_instance_suffix() {
         let base = Path::new(r"C:\Local");
@@ -188,29 +195,27 @@ mod tests {
     #[test]
     fn missing_file_is_empty() {
         let store = StateStore::open(temp_path("missing"));
-        assert!(store.load().unwrap().is_empty());
+        assert_eq!(store.load().unwrap(), Stored::default());
     }
 
     #[test]
     fn round_trip_overwrites_and_leaves_no_temp() {
         let path = temp_path("rt");
         let store = StateStore::open(path.clone());
-        store.save(&[entry(1), entry(2)]).unwrap();
-        assert_eq!(store.load().unwrap(), vec![entry(1), entry(2)]);
-        store.save(&[entry(3)]).unwrap();
-        assert_eq!(store.load().unwrap(), vec![entry(3)]);
+        store.save(&stored(vec![entry(1), entry(2)])).unwrap();
+        assert_eq!(store.load().unwrap(), stored(vec![entry(1), entry(2)]));
+        store.save(&stored(vec![entry(3)])).unwrap();
+        assert_eq!(store.load().unwrap(), stored(vec![entry(3)]));
         assert!(!path.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn old_file_without_target_island_and_made_topmost_loads() {
+    fn old_file_without_target_island_made_topmost_and_cursor_clipped_loads() {
         let path = temp_path("old");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut old = serde_json::to_value(File {
-            entries: vec![entry(5)],
-        })
-        .unwrap();
+        let mut old = serde_json::to_value(stored(vec![entry(5)])).unwrap();
+        old.as_object_mut().unwrap().remove("cursor_clipped");
         let e = old["entries"][0].as_object_mut().unwrap();
         e.remove("target");
         e.remove("island");
@@ -218,7 +223,7 @@ mod tests {
         std::fs::write(&path, old.to_string()).unwrap();
         assert_eq!(
             StateStore::open(path.clone()).load().unwrap(),
-            vec![entry(5)]
+            stored(vec![entry(5)])
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -235,8 +240,8 @@ mod tests {
             bottom: 1440,
         });
         e.island = Some("halves-16-9/right".into());
-        store.save(&[e.clone()]).unwrap();
-        assert_eq!(store.load().unwrap(), vec![e]);
+        store.save(&stored(vec![e.clone()])).unwrap();
+        assert_eq!(store.load().unwrap(), stored(vec![e]));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -244,10 +249,7 @@ mod tests {
     fn made_topmost_survives_a_load_and_save() {
         let path = temp_path("top");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut file = serde_json::to_value(File {
-            entries: vec![entry(8)],
-        })
-        .unwrap();
+        let mut file = serde_json::to_value(stored(vec![entry(8)])).unwrap();
         file["entries"][0]["made_topmost"] = serde_json::Value::Bool(true);
         std::fs::write(&path, file.to_string()).unwrap();
         let store = StateStore::open(path.clone());
@@ -255,6 +257,31 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["entries"][0]["made_topmost"], true);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The clip we hold is written before the cursor is clipped, so a crash can undo it: the
+    /// previous clip survives a load and a save, and is `null` once released.
+    #[test]
+    fn cursor_clipped_round_trips_and_clears() {
+        let path = temp_path("clip");
+        let store = StateStore::open(path.clone());
+        let previous = Rect {
+            left: -1920,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mut s = stored(vec![entry(9)]);
+        s.cursor_clipped = Some(previous);
+        store.save(&s).unwrap();
+        assert_eq!(store.load().unwrap(), s);
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["cursor_clipped"]["left"], -1920);
+        s.cursor_clipped = None;
+        store.save(&s).unwrap();
+        assert_eq!(store.load().unwrap().cursor_clipped, None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -31,7 +31,7 @@ use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
@@ -40,9 +40,11 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, IsWindowVisible,
-    PostThreadMessageW, WM_QUIT,
+    ClipCursor, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetClipCursor,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, IsWindowVisible, PostThreadMessageW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SetForegroundWindow, WM_QUIT,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -125,6 +127,97 @@ pub fn primary_monitor() -> Rect {
     };
     assert!(ok.as_bool(), "GetMonitorInfoW failed");
     from_native(info.rcMonitor)
+}
+
+/// The rectangle the cursor is confined to (the whole virtual screen when it is not), read
+/// straight from Win32.
+pub fn current_clip() -> Rect {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out pointer.
+    unsafe { GetClipCursor(&mut r) }.expect("GetClipCursor");
+    from_native(r)
+}
+
+/// Confines the cursor to `r`, or frees it with `None`.
+pub fn set_clip(r: Option<Rect>) {
+    let native = r.map(|r| RECT {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    });
+    // SAFETY: the pointer, when present, is valid for the duration of the call.
+    unsafe { ClipCursor(native.as_ref().map(std::ptr::from_ref)) }.expect("ClipCursor");
+}
+
+/// Frees the cursor when dropped, so a failing clip case never leaves the desktop's mouse
+/// confined for the cases that follow.
+pub struct ClipGuard;
+
+impl Drop for ClipGuard {
+    fn drop(&mut self) {
+        // SAFETY: a null rectangle frees the cursor.
+        let _ = unsafe { ClipCursor(None) };
+    }
+}
+
+/// The client area of window `hwnd` in screen coordinates.
+pub fn client_screen(hwnd: isize) -> Rect {
+    let h = hwnd_of(hwnd);
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out pointer.
+    unsafe { GetClientRect(h, &mut r) }.expect("GetClientRect");
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: `origin` is a valid in/out pointer.
+    assert!(
+        unsafe { ClientToScreen(h, &mut origin) }.as_bool(),
+        "ClientToScreen"
+    );
+    Rect {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + r.right,
+        bottom: origin.y + r.bottom,
+    }
+}
+
+pub fn foreground_hwnd() -> isize {
+    // SAFETY: plain query.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// Makes `hwnd` the foreground window and waits until it is. The session probe shows a plain
+/// `SetForegroundWindow` from the test process works on the CI desktop; the retry covers the
+/// moment right after a window was created.
+pub fn bring_to_foreground(hwnd: isize) {
+    wait_until(
+        "the window to become the foreground window",
+        Duration::from_secs(10),
+        || {
+            // SAFETY: SetForegroundWindow accepts any handle value; failure just shows in the poll.
+            let _ = unsafe { SetForegroundWindow(hwnd_of(hwnd)) };
+            foreground_hwnd() == hwnd
+        },
+    );
+}
+
+/// The whole virtual screen: what `GetClipCursor` reports when nothing confines the cursor.
+pub fn virtual_screen() -> Rect {
+    // SAFETY: plain queries.
+    let (x, y, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    Rect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
 pub fn size_of_rect(r: Rect) -> (i32, i32) {

@@ -1188,13 +1188,14 @@ fn readopt_with_island(test: &str, island: &str) -> (Harness, Client, TestWin) {
     h.kill_resident();
 
     let store = StateStore::open(h.state_path());
-    let mut entries = store.load().expect("state.json after the crash");
-    let e = entries
+    let mut stored = store.load().expect("state.json after the crash");
+    let e = stored
+        .entries
         .iter_mut()
         .find(|e| e.hwnd == w.hwnd)
         .expect("the placed window is in state.json");
     e.island = Some(island.into());
-    store.save(&entries).expect("rewrite state.json");
+    store.save(&stored).expect("rewrite state.json");
     assert_eq!(
         stored_island(&h, w.hwnd).as_deref(),
         Some(island),
@@ -1213,6 +1214,7 @@ fn stored_island(h: &Harness, hwnd: isize) -> Option<String> {
     StateStore::open(h.state_path())
         .load()
         .ok()?
+        .entries
         .into_iter()
         .find(|e| e.hwnd == hwnd)?
         .island
@@ -1500,6 +1502,132 @@ fn readopted_topmost_window_is_cleared_on_quit() {
         .expect("the resident must exit on WM_QUIT");
     assert!(status.success(), "{status}");
     assert_eq!(snap(w.hwnd), w.orig);
+}
+
+// ------------------------------------------------------------------- clip_cursor
+
+/// A harness whose profile locks the mouse to every testwin titled `E2E-CLIP`, the resident
+/// running and one such window (the process-managed `w`) placed on `RIGHT`. The cursor is free
+/// at the start: the returned rect (the whole virtual screen) is what it must be again after a
+/// release.
+fn clip_case(test: &str) -> (Harness, Client, TestWin, Rect, ClipGuard) {
+    let guard = ClipGuard;
+    let baseline = current_clip();
+    assert_eq!(baseline, virtual_screen(), "setup: the cursor starts free");
+    let mut h = Harness::new(test);
+    h.write_profiles(
+        &json!({ "version": 2, "profiles": [
+            { "process": "testwin.exe", "title": "E2E-CLIP", "island": RIGHT, "clip_cursor": true },
+        ]})
+        .to_string(),
+    );
+    let w = h.testwin(&["--preset", "notepad", "--title", "E2E-CLIP"]);
+    let mut c = h.start_resident();
+    wait_managed(&mut c, &w);
+    (h, c, w, baseline, guard)
+}
+
+/// Another window of the harness, with no profile, to take the focus.
+fn other_window(h: &mut Harness) -> TestWin {
+    h.testwin(&["--preset", "notepad", "--title", "E2E-OTHER"])
+}
+
+fn wait_clipped_to_client(w: &TestWin) {
+    wait_until(
+        "the cursor to be confined to the client area",
+        TITLE_WAIT,
+        || current_clip() == client_screen(w.hwnd),
+    );
+}
+
+fn wait_free(baseline: Rect) {
+    wait_until("the cursor to be released", TITLE_WAIT, || {
+        current_clip() == baseline
+    });
+}
+
+/// Creates real windows (resident + 2 testwin); see module docs.
+///
+/// The mouse is confined to the client area only while the managed window has the focus: it is
+/// released when another window takes it, locked again when it comes back, and released for
+/// good by `restore`.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn clip_cursor_follows_the_foreground_window() {
+    let (mut h, mut c, w, baseline, _guard) =
+        clip_case("clip_cursor_follows_the_foreground_window");
+    let other = other_window(&mut h);
+    bring_to_foreground(other.hwnd);
+    wait_free(baseline);
+
+    bring_to_foreground(w.hwnd);
+    wait_clipped_to_client(&w);
+    assert!(
+        client_screen(w.hwnd).left > 0,
+        "the clip is the placed client area, not the whole screen"
+    );
+
+    bring_to_foreground(other.hwnd);
+    wait_free(baseline);
+
+    bring_to_foreground(w.hwnd);
+    wait_clipped_to_client(&w);
+    expect_restored(&mut c, &w);
+    wait_free(baseline);
+}
+
+/// Creates real windows (resident + testwin); see module docs.
+///
+/// Quitting the resident (`WM_QUIT`) gives the mouse back.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn quitting_the_resident_releases_the_clip() {
+    let (mut h, c, w, baseline, _guard) = clip_case("quitting_the_resident_releases_the_clip");
+    bring_to_foreground(w.hwnd);
+    wait_clipped_to_client(&w);
+    drop(c);
+    let status = h
+        .quit_resident()
+        .expect("the resident must exit on WM_QUIT");
+    assert!(status.success(), "{status}");
+    assert_eq!(current_clip(), baseline);
+}
+
+/// Creates real windows (resident killed and restarted + testwin); see module docs.
+///
+/// A resident that dies while the mouse is confined leaves our clip rect in `state.json`
+/// (written before the clip was set); the next resident frees the cursor at startup, since it
+/// is still confined to that rect, and clears the record.
+/// The case re-confines the cursor after the kill, so it holds whether or not Windows itself
+/// drops the clip of a dead process.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn clip_left_by_a_dead_resident_is_released_at_startup() {
+    let (mut h, c, w, baseline, _guard) =
+        clip_case("clip_left_by_a_dead_resident_is_released_at_startup");
+    bring_to_foreground(w.hwnd);
+    wait_clipped_to_client(&w);
+    drop(c);
+    h.kill_resident();
+    let stored = StateStore::open(h.state_path())
+        .load()
+        .expect("state.json after the crash");
+    assert_eq!(
+        stored.cursor_clipped,
+        Some(client_screen(w.hwnd)),
+        "our clip rect was recorded before the cursor was confined"
+    );
+    set_clip(Some(client_screen(w.hwnd)));
+    assert_ne!(current_clip(), baseline, "setup: the leftover clip is on");
+
+    let mut c = h.start_resident();
+    wait_free(baseline);
+    wait_managed(&mut c, &w);
+    wait_until("the clip record to be cleared", TITLE_WAIT, || {
+        StateStore::open(h.state_path())
+            .load()
+            .is_ok_and(|s| s.cursor_clipped.is_none())
+    });
 }
 
 // ------------------------------------------------------------------- ignore list

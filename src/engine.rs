@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WM_TIMER};
+use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 
 use crate::diagnose::{self, Sample, Sampler, WriteMark};
 use crate::guard::{self, Action, Decision, Guard, GuardConfig, Observation, SkipReason};
@@ -30,7 +30,7 @@ use crate::ipc::{
 };
 use crate::islands::{self, IslandError, Layout, MonitorSel, Size};
 use crate::profiles::{self, Profile, ProfileError, ProfileFile, ProfileKey, Warning};
-use crate::state_store::{StateStore, StoredEntry};
+use crate::state_store::{StateStore, Stored, StoredEntry};
 use crate::watcher;
 use crate::win32::{self, HWND, ShowCmd, Win32Error};
 use crate::window_state::{self, Offsets, Rect, STYLE_REMOVE, WindowState};
@@ -125,8 +125,7 @@ fn warning(code: &str, data: Value) -> Warning {
 }
 
 fn foreground() -> HWND {
-    // SAFETY: plain FFI call without arguments.
-    unsafe { GetForegroundWindow() }
+    win32::foreground_window()
 }
 
 /// Maps a failed write to the protocol error; an access denial on an elevated target is UIPI
@@ -375,13 +374,13 @@ fn auto_plan(p: &Profile) -> Result<Plan, ErrorBody> {
     )
 }
 
-/// Saves `entries`. A state file `readopt` could not read (`unreadable`) is first moved to
+/// Saves `stored`. A state file `readopt` could not read (`unreadable`) is first moved to
 /// `<file>.bad`, replacing an older bad copy, so its restore data is never overwritten; while
 /// that move fails nothing is written.
 fn save_state(
     store: &StateStore,
     unreadable: &mut Option<PathBuf>,
-    entries: &[StoredEntry],
+    stored: &Stored,
 ) -> Result<(), String> {
     if let Some(path) = unreadable.as_deref() {
         match std::fs::rename(path, path.with_extension("json.bad")) {
@@ -395,7 +394,26 @@ fn save_state(
             _ => *unreadable = None,
         }
     }
-    store.save(entries).map_err(|e| e.to_string())
+    store.save(stored).map_err(|e| e.to_string())
+}
+
+/// Frees the cursor, but only while it is still confined to `held`, the rect we set: a clip
+/// another program set since is not ours to undo.
+fn release_clip(held: Rect) -> win32::Result<()> {
+    if win32::get_clip_cursor()? == held {
+        win32::clip_cursor(None)?;
+    }
+    Ok(())
+}
+
+/// A panic unwinds through here: the cursor must not stay confined. The record stays on disk
+/// for the next start.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Some(held) = self.clip_held {
+            let _ = release_clip(held);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ state
@@ -457,6 +475,9 @@ struct Managed {
     forced: Option<Rect>,
     /// We made the window topmost (profile `topmost`); restore takes it out of the band again.
     made_topmost: bool,
+    /// The profile asks for the mouse lock (`clip_cursor`): the cursor is confined to the client
+    /// area while this is the foreground window and its placement is done.
+    clip_cursor: bool,
 }
 
 /// What the plan builder decided for one window (request fields over profile fields).
@@ -471,6 +492,8 @@ struct Plan {
     delay_ms: u64,
     /// The profile asks for always on top (profiles only; requests cannot set it).
     topmost: bool,
+    /// The profile asks to confine the mouse to the window (profiles only, like `topmost`).
+    clip_cursor: bool,
 }
 
 struct PlanReq {
@@ -532,6 +555,7 @@ fn build_plan(prof: Option<&Profile>, req: PlanReq) -> Result<Plan, ErrorBody> {
             .unwrap_or(0),
         game_resolution: req.game_resolution.or(prof.and_then(|p| p.game_resolution)),
         topmost: prof.is_some_and(|p| p.topmost),
+        clip_cursor: prof.is_some_and(|p| p.clip_cursor),
         ..Plan::default()
     };
     if let Some(i) = req.island {
@@ -583,6 +607,8 @@ pub struct Engine {
     auto_failed: HashSet<isize>,
     /// Last foreground window that is not ours: the tray menu steals the foreground while open.
     last_foreground: isize,
+    /// The rect we confined the cursor to, while we hold a clip (persisted as `cursor_clipped`).
+    clip_held: Option<Rect>,
     tick_armed: bool,
     status: Option<String>,
     menu_dirty: bool,
@@ -629,6 +655,7 @@ impl Engine {
             user_restored: HashSet::new(),
             auto_failed: HashSet::new(),
             last_foreground: 0,
+            clip_held: None,
             tick_armed: false,
             status,
             menu_dirty: false,
@@ -681,8 +708,8 @@ impl Engine {
     /// Entries whose hwnd still exists with the same pid become managed again; the rest are dropped.
     fn readopt(&mut self) {
         let Some(store) = &self.store else { return };
-        let entries = match store.load() {
-            Ok(e) => e,
+        let stored = match store.load() {
+            Ok(s) => s,
             // Nothing is re-adopted, and the file is kept: the next save moves it aside first.
             Err(e) => {
                 self.state_unreadable = Some(store.path().to_path_buf());
@@ -690,9 +717,21 @@ impl Engine {
                 return;
             }
         };
+        // A resident that died while the mouse was locked left its clip on: free it before
+        // anything else (if it is still ours). A failure keeps the record: the `persist` below
+        // writes it back and `sync_clip` retries.
+        self.clip_held = stored.cursor_clipped;
+        if let Some(held) = self.clip_held {
+            match release_clip(held) {
+                Ok(()) => self.clip_held = None,
+                Err(e) => self.note(format!(
+                    "mouse lock: could not release the clip a previous run left: {e}"
+                )),
+            }
+        }
         let now = self.now();
         let layouts = self.layouts();
-        for e in entries {
+        for e in stored.entries {
             let h = win32::hwnd_from_isize(e.hwnd);
             if !win32::is_window(h) || win32::window_pid(h) != e.pid {
                 continue;
@@ -720,6 +759,7 @@ impl Engine {
                     pending: None,
                     forced: None,
                     made_topmost: e.made_topmost,
+                    clip_cursor: false,
                 },
             );
             if guarded {
@@ -727,17 +767,22 @@ impl Engine {
             }
         }
         self.persist();
+        self.sync_clip();
     }
 
     /// Restores everything; called after the message loop ends.
     pub fn shutdown(&mut self) {
         self.diags.clear();
         self.restore_everything();
+        self.sync_clip();
         self.sync_timer();
     }
 
-    fn persist(&mut self) {
-        let Some(store) = &self.store else { return };
+    /// Saves the managed set and the held clip; `false` when nothing was saved.
+    fn persist(&mut self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
         let entries: Vec<StoredEntry> = self
             .managed
             .iter()
@@ -751,8 +796,16 @@ impl Engine {
                 made_topmost: m.made_topmost,
             })
             .collect();
-        if let Err(e) = save_state(store, &mut self.state_unreadable, &entries) {
-            self.note(format!("state: {e}"));
+        let stored = Stored {
+            entries,
+            cursor_clipped: self.clip_held,
+        };
+        match save_state(store, &mut self.state_unreadable, &stored) {
+            Ok(()) => true,
+            Err(e) => {
+                self.note(format!("state: {e}"));
+                false
+            }
         }
     }
 
@@ -781,6 +834,7 @@ impl Engine {
                 }
             }
         }
+        self.sync_clip();
         self.persist();
     }
 
@@ -863,7 +917,11 @@ impl Engine {
     pub fn drain(&mut self) {
         for event in EVENTS.with_borrow_mut(std::mem::take) {
             match event {
-                Event::Window(raw) => self.on_window(win32::hwnd_from_isize(raw), false),
+                Event::Window(raw) => {
+                    self.on_window(win32::hwnd_from_isize(raw), false);
+                    // Every foreground change arrives here, whatever window it is.
+                    self.sync_clip();
+                }
                 Event::Renamed(raw) => self.on_window(win32::hwnd_from_isize(raw), true),
                 Event::Changed(raw) => self.on_changed(raw),
                 Event::MoveSize(raw, start) => {
@@ -873,6 +931,7 @@ impl Engine {
                     // A re-assert deferred while the user was dragging resumes here.
                     if !start {
                         self.on_changed(raw);
+                        self.sync_clip();
                     }
                 }
                 Event::Tick => self.tick(),
@@ -1069,6 +1128,7 @@ impl Engine {
                         m.reassert_due = None;
                         m.settling = true;
                     }
+                    self.sync_clip();
                 }
                 Err(e) => {
                     if let Some(m) = self.managed.get_mut(&raw) {
@@ -1410,6 +1470,7 @@ impl Engine {
         } else {
             self.begin_settle(raw, now);
         }
+        self.lock_mouse(raw, plan.clip_cursor);
         Ok(Outcome::Started)
     }
 
@@ -1469,6 +1530,7 @@ impl Engine {
                 pending: None,
                 forced: None,
                 made_topmost: false,
+                clip_cursor: false,
             },
         );
         self.persist();
@@ -1496,6 +1558,81 @@ impl Engine {
             return Err(w32(&e, pid));
         }
         Ok(())
+    }
+
+    /// After the first write of an apply: records that the profile asks for the mouse lock (a
+    /// later apply without it never unlocks, like `topmost`) and brings the clip up to date.
+    fn lock_mouse(&mut self, raw: isize, want: bool) {
+        if let Some(m) = self.managed.get_mut(&raw) {
+            m.clip_cursor |= want;
+        }
+        self.sync_clip();
+    }
+
+    /// The rect the cursor must be confined to right now: the client area of the foreground
+    /// window when it is a managed window whose profile has `clip_cursor` and whose style pass
+    /// is done. Recomputed from the desktop every time, so no event can leave it stale.
+    fn clip_wanted(&self) -> Option<Rect> {
+        let fg = foreground();
+        let m = self.managed.get(&win32::hwnd_to_isize(fg))?;
+        let client = win32::client_rect_screen(fg).ok()?;
+        window_state::clip_target(m.clip_cursor, m.delayed_until.is_none(), client)
+    }
+
+    /// Makes the cursor clip match [`Self::clip_wanted`]: confines it, renews the rect (the
+    /// window moved or came back to the foreground) or frees the cursor. Called on every
+    /// foreground change and wherever a managed window's placement or existence changes; a
+    /// no-op when nothing is or was clipped.
+    fn sync_clip(&mut self) {
+        match (self.clip_held, self.clip_wanted()) {
+            (None, None) => {}
+            (held, Some(rect)) => self.clip_set(held, rect),
+            (Some(held), None) => self.clip_release(held),
+        }
+    }
+
+    /// Confines the cursor to `rect`, again even when it is the rect already held: Windows drops
+    /// the clip on a desktop switch. The rect is on disk before the change, so a crash while the
+    /// mouse is confined still gets it freed at the next start; with no record saved there is no
+    /// clip.
+    fn clip_set(&mut self, held: Option<Rect>, rect: Rect) {
+        let changed = held != Some(rect);
+        if changed {
+            self.clip_held = Some(rect);
+            if !self.persist() {
+                self.clip_held = held;
+                self.note("mouse lock: not confining the cursor, state.json cannot be saved");
+                return;
+            }
+        }
+        if let Err(e) = win32::clip_cursor(Some(rect)) {
+            if changed {
+                self.clip_held = held;
+                self.persist();
+            }
+            self.note(format!("mouse lock: {e}"));
+            return;
+        }
+        // Windows trims the rect to the virtual screen, and the release compares with what is
+        // in force: record that.
+        if let Ok(set) = win32::get_clip_cursor()
+            && set != rect
+        {
+            self.clip_held = Some(set);
+            self.persist();
+        }
+    }
+
+    /// Frees the cursor if the clip is still ours. A failure keeps the record, so the next sync
+    /// (and the next start) tries again.
+    fn clip_release(&mut self, held: Rect) {
+        match release_clip(held) {
+            Ok(()) => {
+                self.clip_held = None;
+                self.persist();
+            }
+            Err(e) => self.note(format!("mouse lock: {e}")),
+        }
     }
 
     /// Starts a guard cycle at the current time and hooks the window for deviations.
@@ -1536,7 +1673,10 @@ impl Engine {
             return;
         }
         match write_geometry(h, target, pid, None) {
-            Ok(()) => self.begin_settle(raw, now),
+            Ok(()) => {
+                self.begin_settle(raw, now);
+                self.sync_clip();
+            }
             Err(e) => {
                 self.note(e.message.clone());
                 self.fail_pending(raw, e);
@@ -1555,6 +1695,7 @@ impl Engine {
         if let Some(Pending { reply: Some(r), .. }) = m.pending {
             r.fail(err(ErrorCode::Busy, "operation cancelled by a restore"));
         }
+        self.sync_clip();
         self.persist();
         if !win32::is_window(h) {
             return Some((false, Ok(())));
@@ -2241,6 +2382,25 @@ mod tests {
         assert!(!plan_of(&plain, "a.exe", "", req()).unwrap().topmost);
     }
 
+    #[test]
+    fn plan_takes_clip_cursor_from_the_profile_only() {
+        let mut p = profile("a.exe");
+        p.clip_cursor = true;
+        let f = file(vec![p]);
+        assert!(plan_of(&f, "a.exe", "", req()).unwrap().clip_cursor);
+        let ignored = PlanReq {
+            use_profile: false,
+            ..req()
+        };
+        assert!(!plan_of(&f, "a.exe", "", ignored).unwrap().clip_cursor);
+        let plain = file(vec![profile("a.exe")]);
+        assert!(!plan_of(&plain, "a.exe", "", req()).unwrap().clip_cursor);
+        assert!(
+            !Plan::default().clip_cursor,
+            "`place` never locks the mouse"
+        );
+    }
+
     /// What `plan_for` builds for a window of `name` titled `title`.
     fn plan_of(f: &ProfileFile, name: &str, title: &str, rq: PlanReq) -> Result<Plan, ErrorBody> {
         build_plan(profiles::find(&f.profiles, name, title), rq)
@@ -2464,6 +2624,13 @@ mod tests {
         }
     }
 
+    fn stored(entries: Vec<StoredEntry>) -> Stored {
+        Stored {
+            entries,
+            cursor_clipped: None,
+        }
+    }
+
     #[test]
     fn unreadable_state_is_moved_aside_before_it_is_overwritten() {
         let dir = temp_state_dir("aside");
@@ -2473,11 +2640,11 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         let store = StateStore::open(path.clone());
         let mut unreadable = Some(path.clone());
-        save_state(&store, &mut unreadable, &[entry(7)]).unwrap();
+        save_state(&store, &mut unreadable, &stored(vec![entry(7)])).unwrap();
         assert_eq!(unreadable, None);
         // The newest bad copy replaces the older one, and the new state is written.
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{ not json");
-        assert_eq!(store.load().unwrap(), [entry(7)]);
+        assert_eq!(store.load().unwrap(), stored(vec![entry(7)]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2496,7 +2663,7 @@ mod tests {
                 .share_mode(0)
                 .open(&path)
                 .unwrap();
-            assert!(save_state(&store, &mut unreadable, &[entry(7)]).is_err());
+            assert!(save_state(&store, &mut unreadable, &stored(vec![entry(7)])).is_err());
             assert_eq!(unreadable.as_deref(), Some(path.as_path()));
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ unreadable");
@@ -2509,8 +2676,8 @@ mod tests {
         let dir = temp_state_dir("plain");
         let store = StateStore::open(dir.join("state.json"));
         let mut unreadable = None;
-        save_state(&store, &mut unreadable, &[entry(3)]).unwrap();
-        assert_eq!(store.load().unwrap(), [entry(3)]);
+        save_state(&store, &mut unreadable, &stored(vec![entry(3)])).unwrap();
+        assert_eq!(store.load().unwrap(), stored(vec![entry(3)]));
         assert!(!dir.join("state.json.bad").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2568,6 +2735,7 @@ mod tests {
             user_restored: HashSet::new(),
             auto_failed: HashSet::new(),
             last_foreground: 0,
+            clip_held: None,
             tick_armed: false,
             status: None,
             menu_dirty: false,
@@ -2609,6 +2777,7 @@ mod tests {
                 pending: None,
                 forced: None,
                 made_topmost: false,
+                clip_cursor: false,
             },
         );
         let res = engine
@@ -2653,6 +2822,7 @@ mod tests {
             pending: None,
             forced: None,
             made_topmost: false,
+            clip_cursor: false,
         }
     }
 
@@ -2674,10 +2844,10 @@ mod tests {
         e.make_topmost(raw, true, exstyle).unwrap();
         assert!(e.managed[&raw].made_topmost);
         let mut saved = StateStore::open(dir.join("state.json")).load().unwrap();
-        assert!(saved[0].made_topmost, "state.json records it");
+        assert!(saved.entries[0].made_topmost, "state.json records it");
 
         // Crash: a new engine re-adopts the entry (without a target, so nothing is guarded).
-        saved[0].target = None;
+        saved.entries[0].target = None;
         StateStore::open(dir.join("state.json"))
             .save(&saved)
             .unwrap();
@@ -2724,7 +2894,7 @@ mod tests {
         assert!(!e.managed[&bogus].made_topmost);
         let saved = StateStore::open(dir.join("state.json")).load().unwrap();
         assert!(
-            saved.iter().all(|s| !s.made_topmost),
+            saved.entries.iter().all(|s| !s.made_topmost),
             "state.json not marked"
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -3082,5 +3252,396 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         assert!(win32::get_styles(h).unwrap() == before);
+    }
+
+    // ---------------------------------------------------------------- mouse lock
+    //
+    // The Win32 clip, foreground and client-area calls are the in-memory `win32::fake` desktop
+    // under `cfg(test)`, so these cases drive the engine without touching the real cursor.
+    // The managed windows are fake handles (never a real window); `is_window` is false for them.
+
+    const GAME: isize = 0x1000;
+    const OTHER: isize = 0x2000;
+
+    fn client() -> Rect {
+        r(100, 50, 1380, 770)
+    }
+
+    fn fake_managed(raw: isize, clip_cursor: bool) -> Managed {
+        Managed {
+            state: WindowState {
+                hwnd: raw,
+                style: 0,
+                exstyle: 0,
+                rect: r(0, 0, 640, 480),
+                maximized: false,
+            },
+            pid: 1,
+            process: "game.exe".into(),
+            target: r(0, 0, 640, 480),
+            island: None,
+            guard: None,
+            watching: false,
+            delayed_until: None,
+            settling: false,
+            reassert_due: None,
+            moving: false,
+            pending: None,
+            forced: None,
+            made_topmost: false,
+            clip_cursor,
+        }
+    }
+
+    fn desk<R>(f: impl FnOnce(&mut win32::fake::Desktop) -> R) -> R {
+        win32::fake::with(f)
+    }
+
+    /// An engine keeping its state in a temp dir and managing `GAME` (with `clip_cursor`
+    /// `clip`), on a fresh fake desktop where `GAME` has the focus and a `client()` area. The
+    /// fake records what `state.json` held each time the cursor was clipped.
+    fn clip_engine(tag: &str, clip: bool) -> (Engine, PathBuf) {
+        win32::fake::reset();
+        let dir = temp_state_dir(tag);
+        let mut e = bare_engine();
+        e.store = Some(StateStore::open(dir.join("state.json")));
+        e.managed.insert(GAME, fake_managed(GAME, clip));
+        desk(|d| {
+            d.foreground = GAME;
+            d.clients.insert(GAME, client());
+            d.probe = Some(dir.join("state.json"));
+        });
+        (e, dir)
+    }
+
+    fn saved_clip(dir: &Path) -> Option<Rect> {
+        StateStore::open(dir.join("state.json"))
+            .load()
+            .unwrap()
+            .cursor_clipped
+    }
+
+    /// The cursor is free and nothing is recorded.
+    fn assert_free(e: &Engine, dir: &Path, what: &str) {
+        assert_eq!(desk(|d| d.clip), win32::fake::SCREEN, "{what}: cursor");
+        assert_eq!(e.clip_held, None, "{what}: held clip");
+        assert_eq!(saved_clip(dir), None, "{what}: state.json");
+    }
+
+    /// What the foreground-change event does: queue it, run the loop's drain.
+    fn focus_moves_to(e: &mut Engine, raw: isize) {
+        desk(|d| d.foreground = raw);
+        EVENTS.with_borrow_mut(|q| q.push(Event::Window(raw)));
+        e.drain();
+    }
+
+    #[test]
+    fn the_foreground_window_confines_the_cursor_and_our_rect_is_on_disk_first() {
+        let (mut e, dir) = clip_engine("clip_on", true);
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), client());
+        assert_eq!(e.clip_held, Some(client()));
+        assert_eq!(saved_clip(&dir), Some(client()));
+        // Recorded before the change: what state.json held when ClipCursor ran.
+        let at_clip = desk(|d| d.probed.clone());
+        assert_eq!(at_clip.len(), 1, "one ClipCursor call");
+        let on_disk: Stored = serde_json::from_str(at_clip[0].as_deref().unwrap()).unwrap();
+        assert_eq!(on_disk.cursor_clipped, Some(client()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_confined_unless_the_foreground_window_wants_it_and_is_placed() {
+        let case = |tag: &str, clip: bool, setup: &dyn Fn(&mut Engine)| {
+            let (mut e, dir) = clip_engine(tag, clip);
+            setup(&mut e);
+            e.sync_clip();
+            assert_free(&e, &dir, tag);
+            assert!(
+                desk(|d| d.clip_calls.is_empty()),
+                "{tag}: no ClipCursor call"
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        };
+        case("no_flag", false, &|_| {});
+        case("background", true, &|_| desk(|d| d.foreground = OTHER));
+        case("not_managed", true, &|e| {
+            desk(|d| d.foreground = OTHER);
+            e.managed.insert(GAME + 4, fake_managed(GAME + 4, false));
+        });
+        case("style_pass_pending", true, &|e| {
+            e.managed.get_mut(&GAME).unwrap().delayed_until = Some(60_000);
+        });
+        case("empty_client", true, &|_| {
+            desk(|d| d.clients.insert(GAME, r(5, 5, 5, 5)));
+        });
+        case("client_unreadable", true, &|_| {
+            desk(|d| d.clients.remove(&GAME));
+        });
+
+        // Once the delayed style pass is done, the same window is confined.
+        let (mut e, dir) = clip_engine("style_pass_done", true);
+        e.managed.get_mut(&GAME).unwrap().delayed_until = Some(60_000);
+        e.sync_clip();
+        e.managed.get_mut(&GAME).unwrap().delayed_until = None;
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), client());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn losing_the_focus_frees_the_cursor_and_regaining_it_confines_again() {
+        let (mut e, dir) = clip_engine("clip_focus", true);
+        // Whatever clip was in force before ours (the game's own, say) is never put back.
+        desk(|d| d.clip = r(10, 10, 500, 500));
+        focus_moves_to(&mut e, GAME);
+        assert_eq!(desk(|d| d.clip), client());
+        assert_eq!(saved_clip(&dir), Some(client()));
+
+        focus_moves_to(&mut e, OTHER);
+        assert_free(&e, &dir, "released");
+        assert_eq!(
+            desk(|d| d.clip_calls.last().copied()),
+            Some(None),
+            "ClipCursor(NULL)"
+        );
+
+        focus_moves_to(&mut e, GAME);
+        assert_eq!(desk(|d| d.clip), client());
+        assert_eq!(e.clip_held, Some(client()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_somebody_else_set_after_ours_is_left_alone_and_only_our_record_goes() {
+        let (mut e, dir) = clip_engine("clip_foreign", true);
+        e.sync_clip();
+        let theirs = r(10, 10, 500, 500);
+        desk(|d| d.clip = theirs);
+        let calls = desk(|d| d.clip_calls.len());
+        focus_moves_to(&mut e, OTHER);
+        assert_eq!(desk(|d| d.clip), theirs, "their clip stays");
+        assert_eq!(desk(|d| d.clip_calls.len()), calls, "no ClipCursor call");
+        assert_eq!((e.clip_held, saved_clip(&dir)), (None, None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_the_desktop_trimmed_is_recorded_as_set_so_it_can_be_released() {
+        let (mut e, dir) = clip_engine("clip_trimmed", true);
+        // A client area hanging off the virtual screen: Windows keeps only the visible part.
+        desk(|d| d.clients.insert(GAME, r(-100, 0, 500, 500)));
+        e.sync_clip();
+        let trimmed = r(0, 0, 500, 500);
+        assert_eq!(desk(|d| d.clip), trimmed);
+        assert_eq!(e.clip_held, Some(trimmed));
+        assert_eq!(saved_clip(&dir), Some(trimmed));
+        focus_moves_to(&mut e, OTHER);
+        assert_free(&e, &dir, "released");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_end_of_a_drag_or_resize_renews_the_clip_and_its_record() {
+        let (mut e, dir) = clip_engine("clip_move", true);
+        e.sync_clip();
+        let moved = r(200, 100, 1480, 820);
+        desk(|d| d.clients.insert(GAME, moved));
+        EVENTS.with_borrow_mut(|q| q.push(Event::MoveSize(GAME, true)));
+        e.drain();
+        assert_eq!(desk(|d| d.clip), client(), "nothing changes while dragging");
+        EVENTS.with_borrow_mut(|q| q.push(Event::MoveSize(GAME, false)));
+        e.drain();
+        assert_eq!(desk(|d| d.clip), moved);
+        assert_eq!(e.clip_held, Some(moved));
+        assert_eq!(saved_clip(&dir), Some(moved));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restore_restore_all_a_closed_window_and_shutdown_release_the_clip() {
+        type Release = fn(&mut Engine);
+        let ways: [(&str, Release); 4] = [
+            ("restore", |e| {
+                assert!(e.restore_window(GAME).is_some());
+            }),
+            ("restore_all", |e| {
+                e.restore_all_user();
+            }),
+            ("closed", |e| e.prune()),
+            ("shutdown", |e| e.shutdown()),
+        ];
+        for (tag, release) in ways {
+            let (mut e, dir) = clip_engine(&format!("clip_end_{tag}"), true);
+            e.sync_clip();
+            assert_eq!(desk(|d| d.clip), client(), "{tag}: confined first");
+            release(&mut e);
+            assert!(e.managed.is_empty(), "{tag}");
+            assert_free(&e, &dir, tag);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        // Restoring another window leaves the lock of the focused one alone.
+        let (mut e, dir) = clip_engine("clip_other_restore", true);
+        let second = GAME + 4;
+        e.managed.insert(second, fake_managed(second, true));
+        desk(|d| {
+            d.foreground = second;
+            d.clients.insert(second, r(0, 0, 640, 360));
+        });
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), r(0, 0, 640, 360));
+        assert!(e.restore_window(GAME).is_some());
+        assert_eq!(desk(|d| d.clip), r(0, 0, 640, 360));
+        assert_eq!(e.clip_held, Some(r(0, 0, 640, 360)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_releases_our_clip_a_dead_resident_left_but_not_somebody_elses() {
+        // (what the record says, what is on the desktop now, what must be on it after)
+        let ours = client();
+        let theirs = r(10, 10, 500, 500);
+        for (record, now, after) in [
+            (ours, ours, win32::fake::SCREEN),
+            (ours, theirs, theirs),
+            (ours, win32::fake::SCREEN, win32::fake::SCREEN),
+        ] {
+            win32::fake::reset();
+            let dir = temp_state_dir("clip_startup");
+            let store = StateStore::open(dir.join("state.json"));
+            store
+                .save(&Stored {
+                    entries: vec![],
+                    cursor_clipped: Some(record),
+                })
+                .unwrap();
+            desk(|d| d.clip = now);
+            let mut e = bare_engine();
+            e.store = Some(StateStore::open(dir.join("state.json")));
+            e.readopt();
+            assert_eq!(desk(|d| d.clip), after, "desktop {now:?}");
+            assert_eq!((e.clip_held, saved_clip(&dir)), (None, None), "{now:?}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        // A state file without the record never touches the cursor.
+        win32::fake::reset();
+        let dir = temp_state_dir("clip_startup_none");
+        let mut e = bare_engine();
+        e.store = Some(StateStore::open(dir.join("state.json")));
+        e.readopt();
+        assert!(desk(|d| d.clip_calls.is_empty()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_startup_release_that_fails_keeps_the_record_and_the_normal_path_retries() {
+        win32::fake::reset();
+        let dir = temp_state_dir("clip_startup_fail");
+        StateStore::open(dir.join("state.json"))
+            .save(&Stored {
+                entries: vec![],
+                cursor_clipped: Some(client()),
+            })
+            .unwrap();
+        desk(|d| {
+            d.clip = client();
+            d.fail_clip = true;
+        });
+        let mut e = bare_engine();
+        e.store = Some(StateStore::open(dir.join("state.json")));
+        e.readopt();
+        assert_eq!(desk(|d| d.clip), client(), "still confined");
+        assert_eq!(e.clip_held, Some(client()), "still held");
+        assert_eq!(saved_clip(&dir), Some(client()), "still recorded");
+        assert!(e.take_status().is_some_and(|s| s.contains("mouse lock")));
+
+        desk(|d| d.fail_clip = false);
+        e.sync_clip();
+        assert_free(&e, &dir, "retried");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dropping_the_engine_releases_a_clip_it_holds_and_leaves_the_record_for_the_next_start() {
+        let (mut e, dir) = clip_engine("clip_drop", true);
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), client());
+        drop(e);
+        assert_eq!(desk(|d| d.clip), win32::fake::SCREEN, "cursor free");
+        assert_eq!(saved_clip(&dir), Some(client()), "record stays on disk");
+
+        // Somebody else's clip is not touched.
+        let (mut e, dir2) = clip_engine("clip_drop_foreign", true);
+        e.sync_clip();
+        let theirs = r(10, 10, 500, 500);
+        desk(|d| d.clip = theirs);
+        drop(e);
+        assert_eq!(desk(|d| d.clip), theirs);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir2).unwrap();
+    }
+
+    #[test]
+    fn the_cursor_is_not_confined_when_the_record_cannot_be_saved() {
+        // No store.
+        let (mut e, dir) = clip_engine("clip_nostore", true);
+        e.store = None;
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), win32::fake::SCREEN, "no store");
+        assert_eq!(e.clip_held, None);
+        assert!(desk(|d| d.clip_calls.is_empty()));
+        assert!(e.take_status().is_some_and(|s| s.contains("mouse lock")));
+
+        // A store that cannot write: its folder is a file.
+        std::fs::write(dir.join("blocked"), b"").unwrap();
+        e.store = Some(StateStore::open(dir.join("blocked").join("state.json")));
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), win32::fake::SCREEN, "unwritable store");
+        assert_eq!(e.clip_held, None);
+        assert!(desk(|d| d.clip_calls.is_empty()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_clip_is_rolled_back_and_a_failed_release_is_retried() {
+        let (mut e, dir) = clip_engine("clip_fail", true);
+        desk(|d| d.fail_clip = true);
+        e.sync_clip();
+        assert_free(&e, &dir, "failed clip");
+        assert!(e.take_status().is_some_and(|s| s.contains("mouse lock")));
+
+        desk(|d| d.fail_clip = false);
+        e.sync_clip();
+        assert_eq!(desk(|d| d.clip), client());
+        desk(|d| {
+            d.fail_clip = true;
+            d.foreground = OTHER;
+        });
+        e.sync_clip();
+        assert_eq!(e.clip_held, Some(client()), "still held");
+        assert_eq!(saved_clip(&dir), Some(client()), "still recorded");
+        desk(|d| d.fail_clip = false);
+        e.sync_clip();
+        assert_free(&e, &dir, "retried release");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lock_mouse_after_placement_follows_the_plan_and_never_unlocks() {
+        let (mut e, dir) = clip_engine("clip_plan", false);
+        e.lock_mouse(GAME, false);
+        assert_free(&e, &dir, "plan without clip_cursor");
+        e.lock_mouse(GAME, true);
+        assert_eq!(desk(|d| d.clip), client());
+        assert!(e.managed[&GAME].clip_cursor);
+        e.lock_mouse(GAME, false);
+        assert_eq!(
+            desk(|d| d.clip),
+            client(),
+            "a later apply without it keeps the lock"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

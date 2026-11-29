@@ -95,7 +95,6 @@ Other clients take the same two values: `"command"` and `"args": ["mcp"]`. Prefe
 - Games that defend themselves: Total War: WARHAMMER III reverts the style (~8 ms) and forces its size (~2 ms). The cause is in `preferences.script.txt` (`fix_res true`, `fix_window_pos true`). Changing those settings to make it work is untested.
 - Windows of elevated processes: untested; without administrator permissions, Windows may prevent modifying them.
 - While the program is not running, modified windows stay without a frame; at the next start it re-adopts them from `state.json` and can restore them.
-- `clip_cursor` (lock the mouse to the island) is accepted and ignored.
 - Only tested with one monitor. `list_islands` skips layouts whose monitor is disconnected; the panel shows them as unavailable.
 - The CLI cannot start the resident; the MCP server can.
 - A release-build CLI does not make the shell wait for it; see the PowerShell and `cmd /c` forms in [`docs/CLI.md`](docs/CLI.md#command-line). A console shim executable is planned.

@@ -37,6 +37,10 @@ pub use windows::Win32::Foundation::HWND;
 
 use crate::window_state::Rect;
 
+/// The in-memory desktop the mouse-lock calls use under `cfg(test)`.
+#[cfg(test)]
+pub mod fake;
+
 /// Window procedure of the message-only window.
 pub type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
@@ -205,6 +209,103 @@ pub fn set_topmost(h: HWND, on: bool) -> Result<()> {
         )
     }
     .map_err(|e| call_err("SetWindowPos", e))
+}
+
+// The cursor clip. Under `cfg(test)` these four calls (and `foreground_window`) read and write
+// the in-memory [`fake`] desktop instead, so a unit test can never confine the real cursor.
+
+/// The foreground window (a null handle when there is none).
+#[cfg(not(test))]
+pub fn foreground_window() -> HWND {
+    // SAFETY: plain FFI call without arguments.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+}
+
+#[cfg(test)]
+pub fn foreground_window() -> HWND {
+    hwnd_from_isize(fake::with(|d| d.foreground))
+}
+
+/// The client area of `h` in screen coordinates.
+#[cfg(not(test))]
+pub fn client_rect_screen(h: HWND) -> Result<Rect> {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out pointer.
+    unsafe { GetClientRect(h, &mut r) }.map_err(|e| call_err("GetClientRect", e))?;
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: `origin` is a valid in/out pointer.
+    if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut origin) }.as_bool() {
+        return Err(call_err(
+            "ClientToScreen",
+            windows::core::Error::from_thread(),
+        ));
+    }
+    Ok(Rect {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x.saturating_add(r.right),
+        bottom: origin.y.saturating_add(r.bottom),
+    })
+}
+
+#[cfg(test)]
+pub fn client_rect_screen(h: HWND) -> Result<Rect> {
+    let gone = windows::Win32::Foundation::ERROR_INVALID_WINDOW_HANDLE.to_hresult();
+    fake::with(|d| d.clients.get(&hwnd_to_isize(h)).copied())
+        .ok_or_else(|| call_err("GetClientRect", windows::core::Error::from(gone)))
+}
+
+/// The rectangle the cursor is confined to: the whole virtual screen when it is free.
+#[cfg(not(test))]
+pub fn get_clip_cursor() -> Result<Rect> {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out pointer.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClipCursor(&mut r) }
+        .map_err(|e| call_err("GetClipCursor", e))?;
+    Ok(from_native(r))
+}
+
+#[cfg(test)]
+pub fn get_clip_cursor() -> Result<Rect> {
+    Ok(fake::with(|d| d.clip))
+}
+
+/// Confines the cursor to `r`, or frees it with `None`. The clip is global to the desktop: the
+/// caller owns giving it back.
+#[cfg(not(test))]
+pub fn clip_cursor(r: Option<Rect>) -> Result<()> {
+    let native = r.map(|r| RECT {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    });
+    // SAFETY: the pointer, when present, is valid for the duration of the call.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::ClipCursor(native.as_ref().map(std::ptr::from_ref))
+    }
+    .map_err(|e| call_err("ClipCursor", e))
+}
+
+#[cfg(test)]
+pub fn clip_cursor(r: Option<Rect>) -> Result<()> {
+    fake::with(|d| {
+        let probed = d.probe.as_ref().map(|p| std::fs::read_to_string(p).ok());
+        if d.fail_clip {
+            let denied = windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult();
+            return Err(call_err("ClipCursor", windows::core::Error::from(denied)));
+        }
+        d.probed.extend(probed);
+        d.clip_calls.push(r);
+        // Like Windows: only the part on the virtual screen stays.
+        d.clip = r.map_or(fake::SCREEN, |r| Rect {
+            left: r.left.max(fake::SCREEN.left),
+            top: r.top.max(fake::SCREEN.top),
+            right: r.right.min(fake::SCREEN.right),
+            bottom: r.bottom.min(fake::SCREEN.bottom),
+        });
+        Ok(())
+    })
 }
 
 fn monitor_rect(m: HMONITOR) -> Result<Rect> {

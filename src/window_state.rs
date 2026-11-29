@@ -145,6 +145,14 @@ pub fn should_clear_topmost(made_topmost: bool, orig_exstyle: u32) -> bool {
     made_topmost && orig_exstyle & WS_EX_TOPMOST == 0
 }
 
+/// The rect the cursor must be confined to, if any: the window's `client` area (screen
+/// coordinates) when `wanted` (the foreground window is managed and its profile has
+/// `clip_cursor`) and its `placed` (no delayed style pass pending). An empty client area, such
+/// as a minimized window's, cannot confine anything.
+pub fn clip_target(wanted: bool, placed: bool, client: Rect) -> Option<Rect> {
+    (wanted && placed && client.width() > 0 && client.height() > 0).then_some(client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +267,21 @@ mod tests {
     #[test]
     fn borderless_keeps_the_topmost_bit() {
         assert_eq!(EXSTYLE_REMOVE & WS_EX_TOPMOST, 0);
+    }
+
+    #[test]
+    fn clip_target_needs_the_wanted_flag_and_a_placed_window() {
+        let client = R(100, 50, 1380, 770);
+        assert_eq!(clip_target(true, true, client), Some(client));
+        assert_eq!(clip_target(false, true, client), None);
+        assert_eq!(clip_target(true, false, client), None);
+        assert_eq!(clip_target(false, false, client), None);
+    }
+
+    #[test]
+    fn clip_target_refuses_an_empty_client_area() {
+        for empty in [R(5, 5, 5, 50), R(5, 5, 50, 5), R(9, 9, 3, 3), R(0, 0, 0, 0)] {
+            assert_eq!(clip_target(true, true, empty), None, "{empty:?}");
+        }
     }
 }
