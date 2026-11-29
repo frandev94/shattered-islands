@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::ignore_list::{IgnoreList, Saved, entry_label};
 use super::theme::{
-    BadgeKind, HIT, R_SM, SP_1, SP_2, SP_3, SP_4, SP_6, TEXT_MD, TEXT_SM, accent, badge, card,
-    danger, empty_state, primary_button, raised, secondary_button, section_header, tabular, text,
+    BadgeKind, HIT, R_SM, SP_1, SP_2, SP_3, SP_4, TEXT_MD, TEXT_SM, accent, badge, card, danger,
+    empty_state, primary_button, raised, secondary_button, section_header, tabular, text,
     text_muted, warn,
 };
 use super::{Failure, Reply, ViewError, code_str, ipc_call, json_err, split};
@@ -1541,8 +1541,11 @@ impl Render for ProfilesView {
                 );
             }
         }
+        let mut pinned = None;
         if editing {
-            body = body.child(self.editor_card(cx));
+            let (card, actions) = self.editor_card(cx);
+            body = body.child(card);
+            pinned = actions;
         }
         match &self.data {
             None if self.error.is_none() => {
@@ -1574,6 +1577,7 @@ impl Render for ProfilesView {
             .flex_col()
             .child(head)
             .child(body.when(dim, |b| b.opacity(0.85)))
+            .children(pinned)
     }
 }
 
@@ -1816,9 +1820,11 @@ impl ProfilesView {
         list
     }
 
-    fn editor_card(&self, cx: &mut Context<Self>) -> Div {
+    /// The form card (scrolls with the page) and its Save/Cancel bar (pinned under the scroll
+    /// area, so a tall form with warnings above never pushes them off-screen, #52).
+    fn editor_card(&self, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let (Some(e), Some(d), Some(form)) = (&self.editor, &self.data, self.form(cx)) else {
-            return div();
+            return (div(), None);
         };
         let result = build_profile(&form, &d.profiles, e.original.as_ref());
         let errs: Vec<FieldError> = result.as_ref().err().cloned().unwrap_or_default();
@@ -2067,7 +2073,7 @@ impl ProfilesView {
         let topmost_now = e.topmost;
         let clip_cursor_now = e.clip_cursor;
 
-        card()
+        let card = card()
             .child(
                 div()
                     .text_size(px(18.))
@@ -2179,59 +2185,58 @@ impl ProfilesView {
                         )),
                         theirs_of(Field::ClipCursor),
                     )),
-            )
+            );
+        let actions = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(SP_2)
+            .pt(SP_3)
+            .when(!both_rules, |row| {
+                row.child(
+                    primary_button(
+                        "save-profile",
+                        i18n::t("profiles.editor.save").into_owned(),
+                        cx.listener(|t, _, _, cx| t.save_editor(cx)),
+                    )
+                    .icon(IconName::Check)
+                    .disabled(!can_save),
+                )
+            })
+            .when(both_rules, |row| {
+                row.child(
+                    primary_button(
+                        "editor-delete",
+                        i18n::t("profiles.list.delete").into_owned(),
+                        cx.listener(|t, _, _, cx| {
+                            let original = t.editor.as_ref().and_then(|e| e.original.clone());
+                            t.confirm_delete = t.data.as_ref().and_then(|d| {
+                                d.profiles
+                                    .iter()
+                                    .find(|p| Some(ProfileKey::of(p)) == original)
+                                    .cloned()
+                            });
+                            t.editor = None;
+                            t.save_error = None;
+                            cx.notify();
+                        }),
+                    )
+                    .icon(IconName::Delete)
+                    .disabled(self.saving || self.read_only),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .gap(SP_2)
-                    .mt(SP_6 - SP_4)
-                    .when(!both_rules, |row| {
-                        row.child(
-                            primary_button(
-                                "save-profile",
-                                i18n::t("profiles.editor.save").into_owned(),
-                                cx.listener(|t, _, _, cx| t.save_editor(cx)),
-                            )
-                            .icon(IconName::Check)
-                            .disabled(!can_save),
-                        )
-                    })
-                    .when(both_rules, |row| {
-                        row.child(
-                            primary_button(
-                                "editor-delete",
-                                i18n::t("profiles.list.delete").into_owned(),
-                                cx.listener(|t, _, _, cx| {
-                                    let original =
-                                        t.editor.as_ref().and_then(|e| e.original.clone());
-                                    t.confirm_delete = t.data.as_ref().and_then(|d| {
-                                        d.profiles
-                                            .iter()
-                                            .find(|p| Some(ProfileKey::of(p)) == original)
-                                            .cloned()
-                                    });
-                                    t.editor = None;
-                                    t.save_error = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .icon(IconName::Delete)
-                            .disabled(self.saving || self.read_only),
-                        )
-                    })
-                    .child(
-                        secondary_button(
-                            "cancel-profile",
-                            i18n::t("profiles.cancel").into_owned(),
-                            cx.listener(|t, _, _, cx| {
-                                t.editor = None;
-                                t.save_error = None;
-                                cx.notify();
-                            }),
-                        )
-                        .disabled(self.saving),
-                    ),
-            )
+                secondary_button(
+                    "cancel-profile",
+                    i18n::t("profiles.cancel").into_owned(),
+                    cx.listener(|t, _, _, cx| {
+                        t.editor = None;
+                        t.save_error = None;
+                        cx.notify();
+                    }),
+                )
+                .disabled(self.saving),
+            );
+        (card, Some(actions))
     }
 }
 
@@ -3439,13 +3444,21 @@ mod tests {
 
     /// The panel's Profiles view in a headless test window, set up as `gui::run` does.
     fn open_view(cx: &mut TestAppContext) -> (VisualTestContext, Entity<ProfilesView>) {
+        open_view_sized(cx, 1200., 2000.)
+    }
+
+    fn open_view_sized(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (VisualTestContext, Entity<ProfilesView>) {
         let (win, view) = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::gui::theme::install(cx);
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Default::default(),
-                    size: size(px(1200.), px(2000.)),
+                    size: size(px(width), px(height)),
                 })),
                 ..Default::default()
             };
@@ -3549,7 +3562,15 @@ mod tests {
     fn typed_over_an_outside_change(
         cx: &mut TestAppContext,
     ) -> (VisualTestContext, Entity<ProfilesView>) {
-        let (mut cx, view) = open_view(cx);
+        typed_over_an_outside_change_in(cx, 1200., 2000.)
+    }
+
+    fn typed_over_an_outside_change_in(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (VisualTestContext, Entity<ProfilesView>) {
+        let (mut cx, view) = open_view_sized(cx, width, height);
         cx.run_until_parked(); // the first refresh fails: tests never reach a resident
         cx.update(|_, app| view.update(app, |v, cx| v.apply_load(loaded(100, "r1"), cx)));
         click(&mut cx, "edit-0");
@@ -3575,6 +3596,21 @@ mod tests {
         assert!(element(&mut cx, "merge-keep-mine").is_some_and(|e| e.visible()));
         assert!(element(&mut cx, "merge-use-theirs").is_some_and(|e| e.visible()));
         (cx, view)
+    }
+
+    /// #52: with the outside warning and the merge card above the form, Save and Cancel stay
+    /// on screen, without scrolling, in the panel's smallest window (960x600).
+    #[gpui_kit::test]
+    fn save_and_cancel_stay_on_screen_at_the_minimum_window(cx: &mut TestAppContext) {
+        let (mut cx, _view) = typed_over_an_outside_change_in(cx, 960., 600.);
+        let on_screen = |cx: &mut VisualTestContext, id: &'static str| {
+            let b = element(cx, id).expect(id).bounds();
+            b.origin.y >= px(0.) && b.origin.y + b.size.height <= px(600.)
+        };
+        let ids = ["save-profile", "cancel-profile"];
+        let before = ids.map(|id| on_screen(&mut cx, id));
+        let at = ids.map(|id| element(&mut cx, id).unwrap().bounds());
+        assert_eq!(before, [true, true], "bounds {at:?}");
     }
 
     #[gpui_kit::test]
