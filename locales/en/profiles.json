@@ -78,6 +78,8 @@
   "profiles.editor.enabled_no": "Enabled: no",
   "profiles.editor.topmost_yes": "Always on top: yes",
   "profiles.editor.topmost_no": "Always on top: no",
+  "profiles.editor.clip_cursor_yes": "Lock the mouse: yes",
+  "profiles.editor.clip_cursor_no": "Lock the mouse: no",
   "profiles.editor.save": "Save",
   "profiles.error.number_required": "Enter a number",
   "profiles.error.integer_required": "Enter a whole number",

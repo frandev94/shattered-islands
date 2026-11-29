@@ -67,7 +67,7 @@ Tiers, fastest first. Unit, GUI (headless), property and pipe tiers need no desk
 
 | Tier | Command | Desktop | Covers |
 |---|---|---|---|
-| Unit | `cargo test --lib` | no | Pure logic in the crate's `#[cfg(test)]` modules: style and rect math, profile parsing and matching. |
+| Unit | `cargo test --lib` | no | Pure logic in the crate's `#[cfg(test)]` modules: style and rect math, profile parsing and matching. Under `cfg(test)` the mouse-lock calls (`win32::get_clip_cursor`, `clip_cursor`, `client_rect_screen`, `foreground_window`) hit the in-memory `win32::fake` desktop, so engine tests cover the clip wiring and never confine the real cursor or read the real foreground. |
 | GUI (headless) | `cargo test --lib gui::` | no | Panel views on GPUI's test platform (dev-dependency features `test-support` on `gpui-pre`, `gpui-base`, `gpui-component`): no OS window, no OS input, no pixels. Covers the Profiles view rendering and the editor merge (#15: a typed field against an outside change, then each resolve button). A test finds and clicks an element by id only if it calls `.test_support()` (the house `Btn` does; a no-op in normal builds). Under `cfg(test)`, `ipc_call` and `call` fail as "resident unreachable" and never touch the pipe; feed a view its data through its handler (`ProfilesView::apply_load`). |
 | Property | `cargo test --test properties` | no | Invariants over generated inputs (proptest). |
 | Process | `cargo test --test mcp -- --ignored --test-threads=1`, `cargo test --test cli -- --ignored --test-threads=1` | yes | `mcp` and `cli` against an isolated resident. |

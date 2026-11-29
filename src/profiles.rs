@@ -135,7 +135,7 @@ pub struct Profile {
     /// Keep the window always on top while it is managed; omitted from the file when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub topmost: bool,
-    /// Accepted but ignored in v0.1.
+    /// Confine the mouse to the window's client area while it is the foreground window.
     #[serde(default)]
     pub clip_cursor: bool,
     /// "layout/island"; overrides `monitor` and `offsets`.

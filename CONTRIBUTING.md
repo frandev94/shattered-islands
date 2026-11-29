@@ -26,7 +26,7 @@ cargo build --examples && cargo e2e        # end-to-end suite (alias in .cargo/c
 
 **The e2e suite and the `--ignored` `mcp` and `cli` tests open real windows and start real resident processes on
 your desktop.** Close your own games and dialogs first, run them with `--test-threads=1` (the `cargo e2e` alias
-does), and do not touch the keyboard or mouse while they run. Each case gets its own instance
+does), and do not touch the keyboard or mouse while they run (the `clip_cursor` cases confine the mouse to a test window for a few seconds and free it again, also when they fail). Each case gets its own instance
 (`BORDERLESS_SHATTER_INSTANCE`), and its child processes get a temporary `APPDATA` and `LOCALAPPDATA` under
 `target\e2e-tmp`. The `--ignored` `ipc::pipe` test opens no window, but it binds the real pipe name, so close any
 running resident before it. The tiers and what each needs are listed in `AGENTS.md`, "Testing & QA".

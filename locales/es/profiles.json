@@ -78,6 +78,8 @@
   "profiles.editor.enabled_no": "Activado: no",
   "profiles.editor.topmost_yes": "Siempre visible: sí",
   "profiles.editor.topmost_no": "Siempre visible: no",
+  "profiles.editor.clip_cursor_yes": "Bloquear el ratón: sí",
+  "profiles.editor.clip_cursor_no": "Bloquear el ratón: no",
   "profiles.editor.save": "Guardar",
   "profiles.error.number_required": "Escribe un número",
   "profiles.error.integer_required": "Escribe un número entero",
