@@ -44,6 +44,7 @@
   "windows.warning.game_resolution_exceeds_island": "La resolución del juego es mayor que la isla",
   "windows.warning.fights_back": "La ventana se defiende: insiste en {w}x{h}",
   "windows.warning.fights_back_unknown": "La ventana se defiende y no se queda donde se coloca",
+  "windows.warning.fights_back_style": "La ventana se defiende: no deja de restaurar su marco",
   "windows.result.already_placed": "Ya estaba colocada",
   "windows.result.excluded": "En la lista de ignorados",
   "windows.result.no_change": "No se aplicó ningún cambio",

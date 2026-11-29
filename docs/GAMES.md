@@ -172,7 +172,7 @@ The engine works in physical pixels; a DPI-unaware game gets the physical rect a
 
 ### Game that fights back
 
-The game puts its frame or its size back after our write. The guard re-asserts a few times, then stops and marks `fights_back`; `diagnose` measures what the game does.
+The game puts its frame or its size back after our write. The guard re-asserts a few times, then stops and marks `fights_back` (with the forced size only when the window itself was moved or resized, not when only the frame came back); `diagnose` measures what the game does.
 
 - [Total War: Warhammer III](#total-war-warhammer-iii): reverts style (~8 ms) and size (~2 ms); the cause is in its settings file.
 - [Phoenix Wright](#phoenix-wright-ace-attorney-trilogy): keeps the removed style but forces the size (~60 ms) and repositions.
@@ -198,7 +198,7 @@ Fidelity of the presets (physical pixels, monitor 5120x1440 at 125%, validated 2
 
 | Preset | Real game | What matches | Differences |
 |---|---|---|---|
-| `warscape` | TW:WH3 | Restores the style and forces the size (window 2420x1399, client 2400x1350). Keeps position 0,0 and reverts the app's re-assertion. | Timings only: restores the style in 15–40 ms versus ~8 ms real, and forces the size in ~7 ms versus ~2 ms. `SetTimer` has a minimum of 10 ms and a tick of ~15.6 ms. The size is always forced before the style is restored (as measured), and both happen back to back when they are due together. |
+| `warscape` | TW:WH3 | Restores the style and forces the size (window 2420x1399, client 2400x1350). Keeps position 0,0 and reverts the app's re-assertion. | Timings only: restores the style in 15–40 ms versus ~8 ms real, and forces the size in ~7 ms versus ~2 ms. `SetTimer` has a minimum of 10 ms and a tick of ~15.6 ms. The size is always forced before the style is restored (as the measured latencies imply), and both happen back to back when they are due together. |
 | `unity` | Phoenix Wright (Unity, windowed) | The removed style stays removed. The size is forced to 1280x720 about 62 ms after our `SetWindowPos` (real: ~60 ms). | Repositioning: the real game moved the window (x=2126 / 1852); testwin keeps 0,0. The repositioning rule is not reproduced. |
 | `unity-popup` | Phoenix Wright with `-popupwindow` | Style `0x94000000` untouched, as in the real one. A manual `SetWindowPos` to `[2560,0,5120,1440]` returns to 1280x720 in 21 ms (real: < 20 ms). | Position after reverting: testwin `[2560,0,3840,720]`; real `[3677,0,4957,720]`. |
 | `notepad` | Notepad (cooperative application) | Accepts borderless 5120x1440 without reacting. | No measurements. |

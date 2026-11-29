@@ -80,9 +80,10 @@ pub enum Action {
     None,
     /// Re-assert at this time (ms); call `on_reasserted` after doing it.
     ReassertAt(u64),
-    /// Stop fighting; `forced` is the rect the game imposes.
+    /// Stop fighting; `forced` is the last deviating rect that differs from the target, or
+    /// `None` when the game only restored its frame (the window stayed at the target).
     GiveUp {
-        forced: Rect,
+        forced: Option<Rect>,
     },
     /// Settle window elapsed without deviation.
     Settled,
@@ -106,6 +107,9 @@ pub struct Guard {
     reasserts: u32,
     pending: Option<u64>,
     last_forced: Option<Rect>,
+    target: Rect,
+    /// Last deviation of this cycle whose rect differs from `target`.
+    last_moved: Option<Rect>,
     /// Start times of watch cycles inside the last minute.
     cycles: VecDeque<u64>,
     fights_back: bool,
@@ -114,7 +118,7 @@ pub struct Guard {
 impl Guard {
     /// Starts the initial cycle: the caller has just written the target at `now_ms`. The target
     /// itself is the engine's concern; the guard only sees observations.
-    pub fn new(cfg: GuardConfig, _target: Rect, now_ms: u64) -> Self {
+    pub fn new(cfg: GuardConfig, target: Rect, now_ms: u64) -> Self {
         Self {
             cfg,
             phase: Phase::Active,
@@ -122,6 +126,8 @@ impl Guard {
             reasserts: 0,
             pending: None,
             last_forced: None,
+            target,
+            last_moved: None,
             cycles: VecDeque::new(),
             fights_back: false,
         }
@@ -132,8 +138,8 @@ impl Guard {
     }
 
     /// Explicit apply/place: new target, all counters and `fights_back` cleared.
-    pub fn reset(&mut self, _target: Rect, now_ms: u64) {
-        *self = Self::new(self.cfg, _target, now_ms);
+    pub fn reset(&mut self, target: Rect, now_ms: u64) {
+        *self = Self::new(self.cfg, target, now_ms);
     }
 
     pub fn on_observation(&mut self, now_ms: u64, obs: Observation) -> Action {
@@ -190,6 +196,12 @@ impl Guard {
             self.phase = Phase::Watching;
         }
         if self.phase == Phase::Watching {
+            self.last_moved = None;
+        }
+        if rect != self.target {
+            self.last_moved = Some(rect);
+        }
+        if self.phase == Phase::Watching {
             while self
                 .cycles
                 .front()
@@ -198,7 +210,7 @@ impl Guard {
                 self.cycles.pop_front();
             }
             if self.cycles.len() as u32 >= self.cfg.cycles_per_minute {
-                return self.give_up(rect);
+                return self.give_up();
             }
             self.cycles.push_back(now_ms);
             self.phase = Phase::Active;
@@ -210,7 +222,7 @@ impl Guard {
         let repeated = self.reasserts >= 2 && self.last_forced == Some(rect);
         self.last_forced = Some(rect);
         if repeated || self.reasserts >= self.cfg.max_reasserts {
-            return self.give_up(rect);
+            return self.give_up();
         }
         let wait =
             self.cfg.backoff_ms[(self.reasserts as usize).min(self.cfg.backoff_ms.len() - 1)];
@@ -219,11 +231,13 @@ impl Guard {
         Action::ReassertAt(at)
     }
 
-    fn give_up(&mut self, forced: Rect) -> Action {
+    fn give_up(&mut self) -> Action {
         self.phase = Phase::Abandoned;
         self.pending = None;
         self.fights_back = true;
-        Action::GiveUp { forced }
+        Action::GiveUp {
+            forced: self.last_moved,
+        }
     }
 }
 
@@ -322,7 +336,9 @@ mod tests {
         assert!(!g.fights_back());
         assert_eq!(
             g.on_observation(234, dev(FORCED, true)),
-            Action::GiveUp { forced: FORCED }
+            Action::GiveUp {
+                forced: Some(FORCED)
+            }
         );
         assert!(g.fights_back());
         // Abandoned: further events are ignored.
@@ -352,7 +368,9 @@ mod tests {
         // 3rd re-assert (400 ms) is never needed.
         assert_eq!(
             g.on_observation(340, dev(unity, false)),
-            Action::GiveUp { forced: unity }
+            Action::GiveUp {
+                forced: Some(unity)
+            }
         );
         assert!(g.fights_back());
     }
@@ -383,7 +401,7 @@ mod tests {
         g.on_reasserted(800);
         assert_eq!(
             g.on_observation(900, dev(d, false)),
-            Action::GiveUp { forced: d }
+            Action::GiveUp { forced: Some(d) }
         );
         assert!(g.fights_back());
     }
@@ -467,7 +485,9 @@ mod tests {
         assert!(!g.fights_back());
         assert_eq!(
             g.on_observation(6000, dev(FORCED, true)),
-            Action::GiveUp { forced: FORCED }
+            Action::GiveUp {
+                forced: Some(FORCED)
+            }
         );
         assert!(g.fights_back());
     }
@@ -493,6 +513,69 @@ mod tests {
     }
 
     #[test]
+    fn style_only_deviations_give_up_without_a_forced_rect() {
+        let mut g = guard();
+        // The window is back at the target each time: only the frame is restored.
+        assert_eq!(
+            g.on_observation(20, dev(TARGET, true)),
+            Action::ReassertAt(70)
+        );
+        g.on_reasserted(70);
+        assert_eq!(
+            g.on_observation(77, dev(TARGET, true)),
+            Action::ReassertAt(227)
+        );
+        g.on_reasserted(227);
+        assert_eq!(
+            g.on_observation(234, dev(TARGET, true)),
+            Action::GiveUp { forced: None }
+        );
+        assert!(g.fights_back());
+    }
+
+    #[test]
+    fn mixed_cycle_reports_the_last_rect_that_differs_from_the_target() {
+        let mut g = guard();
+        assert_eq!(
+            g.on_observation(20, dev(FORCED, true)),
+            Action::ReassertAt(70)
+        );
+        g.on_reasserted(70);
+        assert_eq!(
+            g.on_observation(77, dev(TARGET, true)),
+            Action::ReassertAt(227)
+        );
+        g.on_reasserted(227);
+        // Third deviation is style-only; the earlier size deviation still stands.
+        assert_eq!(
+            g.on_observation(234, dev(TARGET, true)),
+            Action::GiveUp {
+                forced: Some(FORCED)
+            }
+        );
+    }
+
+    #[test]
+    fn cycle_budget_give_up_does_not_inherit_a_previous_cycle_rect() {
+        let mut g = guard();
+        assert_eq!(g.on_tick(600), Action::Settled);
+        // Cycle 0 forces a rect; cycles 1..3 are style-only.
+        for (i, t) in [1500u64, 3000, 4500].into_iter().enumerate() {
+            let rect = if i == 0 { FORCED } else { TARGET };
+            assert!(matches!(
+                g.on_observation(t, dev(rect, true)),
+                Action::ReassertAt(_)
+            ));
+            g.on_reasserted(t + 50);
+            assert_eq!(g.on_tick(t + 650), Action::Settled);
+        }
+        assert_eq!(
+            g.on_observation(6000, dev(TARGET, true)),
+            Action::GiveUp { forced: None }
+        );
+    }
+
+    #[test]
     fn reset_clears_counters_and_fights_back() {
         let mut g = guard();
         g.on_observation(20, dev(FORCED, true));
@@ -501,7 +584,9 @@ mod tests {
         g.on_reasserted(227);
         assert_eq!(
             g.on_observation(234, dev(FORCED, true)),
-            Action::GiveUp { forced: FORCED }
+            Action::GiveUp {
+                forced: Some(FORCED)
+            }
         );
         assert!(g.fights_back());
 
