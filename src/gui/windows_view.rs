@@ -214,6 +214,9 @@ pub fn warning_text(w: &Warning) -> String {
             .and_then(|f| Some((num(f, "w")?, num(f, "h")?)))
         {
             Some((w, h)) => i18n::tf("windows.warning.fights_back", &[("w", &w), ("h", &h)]),
+            None if d.get("style").is_some_and(|s| s == true) => {
+                i18n::t("windows.warning.fights_back_style").into_owned()
+            }
             None => i18n::t("windows.warning.fights_back_unknown").into_owned(),
         },
         other => other.to_owned(),
@@ -1177,6 +1180,10 @@ mod tests {
                 json!({"forced": {"w": 1280, "h": 720}})
             )),
             "The window fights back: it insists on 1280x720"
+        );
+        assert_eq!(
+            warning_text(&warn("fights_back", json!({"style": true}))),
+            "The window fights back: it keeps restoring its frame"
         );
         assert!(warning_text(&warn("size_forced", json!({}))).ends_with("its size"));
         assert_eq!(

@@ -1065,15 +1065,18 @@ impl Engine {
                 let Some(m) = self.managed.get_mut(&raw) else {
                     return;
                 };
-                m.forced = Some(forced);
+                m.forced = forced;
                 m.settling = false;
                 m.reassert_due = None;
-                let msg = format!(
-                    "{}: the game fights back and forces {}x{}",
-                    m.process,
-                    forced.width(),
-                    forced.height()
-                );
+                let msg = match forced {
+                    Some(f) => format!(
+                        "{}: the game fights back and forces {}x{}",
+                        m.process,
+                        f.width(),
+                        f.height()
+                    ),
+                    None => format!("{}: the game fights back and restores its frame", m.process),
+                };
                 self.note(msg);
                 self.complete_pending(raw, false);
             }
@@ -1243,11 +1246,12 @@ impl Engine {
         let after_ms = p.first_dev.map(|t| t.saturating_sub(p.started));
         let mut warnings = p.warnings;
         warnings.extend(outcome_warnings(target, fin, frame_back, after_ms));
-        if let Some(f) = m.forced {
-            warnings.push(warning(
-                "fights_back",
-                json!({ "forced": { "w": f.width(), "h": f.height() } }),
-            ));
+        if m.guard.as_ref().is_some_and(Guard::fights_back) {
+            let data = match m.forced {
+                Some(f) => json!({ "forced": { "w": f.width(), "h": f.height() } }),
+                None => json!({ "style": true }),
+            };
+            warnings.push(warning("fights_back", data));
         }
         if let Some(reply) = p.reply {
             reply.send(Ok(ApplyResult {

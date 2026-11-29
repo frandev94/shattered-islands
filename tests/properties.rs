@@ -543,7 +543,10 @@ fn op() -> impl Strategy<Value = Op> {
 /// Drives a guard like the engine does and checks the guard's contract from the outside.
 fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), TestCaseError> {
     let max_backoff = cfg.backoff_ms.iter().copied().max().unwrap_or(0);
-    let mut g = Guard::new(cfg, guard_rect(0), start);
+    let mut target = guard_rect(0);
+    // Rects observed since the last reset that differ from the target.
+    let mut moved: Vec<Rect> = Vec::new();
+    let mut g = Guard::new(cfg, target, start);
     let mut now = start;
     // Last `ReassertAt` the caller has not executed yet.
     let mut announced: Option<u64> = None;
@@ -566,6 +569,9 @@ fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), Te
             Op::Deviated(id, frame_back) => {
                 let rect = guard_rect(i32::from(id));
                 obs_rect = Some(rect);
+                if rect != target {
+                    moved.push(rect);
+                }
                 Some(g.on_observation(now, Observation::Deviated { rect, frame_back }))
             }
             Op::Tick => {
@@ -595,7 +601,9 @@ fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), Te
                 None
             }
             Op::Reset => {
-                g.reset(guard_rect(1), now);
+                target = guard_rect(1);
+                moved.clear();
+                g.reset(target, now);
                 announced = None;
                 gave_up = false;
                 streak = 0;
@@ -636,7 +644,15 @@ fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), Te
                     announced = Some(at);
                 }
                 Action::GiveUp { forced } => {
-                    prop_assert_eq!(Some(forced), obs_rect);
+                    match obs_rect {
+                        // The deviation that ends the fight is itself the last moved rect.
+                        Some(r) if r != target => prop_assert_eq!(forced, Some(r)),
+                        // Style-only: None, or an earlier rect that differs from the target.
+                        _ => prop_assert!(
+                            forced.is_none_or(|f| f != target && moved.contains(&f)),
+                            "forced {forced:?} was never a deviation from {target:?}"
+                        ),
+                    }
                     gave_up = true;
                     announced = None;
                 }
