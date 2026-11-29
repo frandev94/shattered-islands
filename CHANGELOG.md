@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.15] - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- *(engine)* Report no forced size when a game only restores its frame
+
 ## [0.2.14] - 2026-11-29
 
 ### 🐛 Bug Fixes
