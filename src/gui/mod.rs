@@ -56,13 +56,14 @@
 //! **Units**: coordinates are physical pixels (IPC contract); GPUI uses logical `px`, so
 //! the island editor converts preview px <-> physical px itself.
 //!
-//! **Engine errors vs transport errors**: `ipc_call` turns every failure into a string, which
-//! loses `ErrorBody.code`. A view that must branch on the code (`revision_conflict`,
+//! **Engine errors vs transport errors**: `ipc_call` turns every failure into a [`Failure`],
+//! which loses `ErrorBody.code`'s message. A view that must branch on the code (`revision_conflict`,
 //! `profile_error`, `unsupported_version`, `busy`, `island_not_found`, `monitor_unavailable`)
 //! runs `split(c.call(..))?` inside the closure: `Ok(Reply::Ok(v))` is the result,
-//! `Ok(Reply::Remote(body))` an engine error (match on `body.code`, never on the message; show
-//! `remote_message(&body)`), and `Err(_)` stays a transport failure. Decode results with
-//! `.map_err(json_err)`.
+//! `Ok(Reply::Remote(body))` an engine error (match on `body.code`, never on the message), and
+//! `Err(_)` stays a transport failure. Decode results with `.map_err(json_err)`. A view that
+//! keeps an error to show later stores a [`ViewError`] (the body or the failure) and phrases it
+//! at render, never a translated string.
 //!
 //! **Single instance**: [`run`] holds the named mutex `Local\BorderlessShatter.Gui` (suffix
 //! `.<s>` when `BORDERLESS_SHATTER_INSTANCE=<s>`); a second `gui` raises the first window
@@ -151,15 +152,15 @@ pub(crate) fn connect_checked() -> Result<Client, Failure> {
 pub async fn ipc_call<T: Send + 'static>(
     cx: &mut AsyncApp,
     f: impl FnOnce(&mut Client) -> Result<T, CallError> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, Failure> {
     // Headless view tests must never reach a real resident's pipe.
     if cfg!(test) {
-        return Err(i18n::t("common.error.resident_unreachable").into_owned());
+        return Err(Failure::Down);
     }
     cx.background_executor()
         .spawn(async move {
-            let mut c = connect_checked().map_err(|f| failure_text(&f).0)?;
-            f(&mut c).map_err(|e| call_error_text(&e))
+            let mut c = connect_checked()?;
+            f(&mut c).map_err(|e| call_failure(&e))
         })
         .await
 }
@@ -178,11 +179,28 @@ fn handshake(c: &mut Client) -> Result<(), Failure> {
     judge(c.call("hello", json!({})))
 }
 
-/// Plain sentence for a failed call: the engine code picks it, raw transport text never shows.
-fn call_error_text(e: &CallError) -> String {
+/// Why a call failed: the engine code picks the sentence, raw transport text never shows.
+fn call_failure(e: &CallError) -> Failure {
     match e {
-        CallError::Remote(b) => i18n::error_sentence(b.code).into_owned(),
-        CallError::Ipc(_) => i18n::t("common.error.transport_error").into_owned(),
+        CallError::Remote(b) => Failure::Engine(b.code),
+        CallError::Ipc(_) => Failure::Transport,
+    }
+}
+
+/// A failure a view keeps as data and phrases when it draws, so a language switch re-translates it.
+#[derive(Clone, Debug)]
+pub enum ViewError {
+    Remote(ErrorBody),
+    Failed(Failure),
+}
+
+impl ViewError {
+    /// The sentence in the current language.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Remote(b) => remote_message(b),
+            Self::Failed(f) => failure_text(f).0,
+        }
     }
 }
 
@@ -1362,7 +1380,7 @@ mod tests {
             data: None,
         });
         for e in [ipc, io, remote] {
-            let text = call_error_text(&e);
+            let text = failure_text(&call_failure(&e)).0;
             assert!(
                 !text.contains("sistema") && !text.contains("os error"),
                 "{text}"

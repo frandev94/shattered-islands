@@ -33,7 +33,7 @@ use super::theme::{
     danger, empty_state, primary_button, raised, secondary_button, section_header, surface,
     tabular, text, text_muted, warn,
 };
-use super::{Reply, ipc_call, json_err, remote_message, split};
+use super::{Failure, Reply, ipc_call, json_err, remote_message, split};
 use crate::i18n::{self, Locale, fmt_decimal, t, tf};
 use crate::ipc::pipe::Client;
 use crate::ipc::{
@@ -1129,7 +1129,7 @@ impl EditorView {
 
     fn loaded(
         &mut self,
-        r: Result<Loaded, String>,
+        r: Result<Loaded, Failure>,
         replace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1221,7 +1221,7 @@ impl EditorView {
 
     fn saved(
         &mut self,
-        r: Result<Reply<SetProfilesResult>, String>,
+        r: Result<Reply<SetProfilesResult>, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
