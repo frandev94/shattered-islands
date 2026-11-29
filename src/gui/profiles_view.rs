@@ -22,7 +22,7 @@ use super::theme::{
     danger, empty_state, primary_button, raised, secondary_button, section_header, tabular, text,
     text_muted, warn,
 };
-use super::{Reply, code_str, ipc_call, json_err, remote_message, split};
+use super::{Failure, Reply, ViewError, code_str, ipc_call, json_err, split};
 use crate::i18n::{self, Locale};
 use crate::ipc::{
     CallError, ErrorCode, GetProfilesResult, ListIslandsResult, ListWindowsResult,
@@ -953,14 +953,14 @@ impl Editor {
 pub struct ProfilesView {
     data: Option<Data>,
     /// Last load failure (kept next to old data, never replaces it).
-    error: Option<String>,
+    error: Option<ViewError>,
     /// `unsupported_version` on disk: the engine refuses writes, so we only show the message.
     read_only: bool,
     loading: bool,
     saving: bool,
     editor: Option<Editor>,
     notice: Option<Notice>,
-    save_error: Option<String>,
+    save_error: Option<ViewError>,
     /// Warnings of the last `set_profiles` answer (replace the file's while visible).
     save_warnings: Vec<Warning>,
     conflict: bool,
@@ -1119,7 +1119,7 @@ impl ProfilesView {
 
     /// A finished `load`: keep its data, and never keep stale form values silently over an
     /// outside change.
-    fn apply_load(&mut self, r: Result<Reply<Data>, String>, cx: &mut Context<Self>) {
+    fn apply_load(&mut self, r: Result<Reply<Data>, Failure>, cx: &mut Context<Self>) {
         self.loading = false;
         match r {
             Ok(Reply::Ok(d)) => {
@@ -1153,11 +1153,24 @@ impl ProfilesView {
             }
             Ok(Reply::Remote(b)) => {
                 self.read_only = b.code == ErrorCode::UnsupportedVersion;
-                self.error = Some(format!("{} ({})", remote_message(&b), code_str(b.code)));
+                self.error = Some(ViewError::Remote(b));
             }
-            Err(e) => self.error = Some(e),
+            Err(f) => self.error = Some(ViewError::Failed(f)),
         }
         cx.notify();
+    }
+
+    /// The load error in the current language: sentence, plus the wire code of an engine error.
+    fn error_text(&self) -> Option<String> {
+        self.error.as_ref().map(|e| match e {
+            ViewError::Remote(b) => format!("{} ({})", e.text(), code_str(b.code)),
+            ViewError::Failed(_) => e.text(),
+        })
+    }
+
+    /// The save error in the current language.
+    fn save_error_text(&self) -> Option<String> {
+        self.save_error.as_ref().map(ViewError::text)
     }
 
     fn open_editor(
@@ -1269,8 +1282,8 @@ impl ProfilesView {
                     Ok(Reply::Remote(b)) if b.code == ErrorCode::RevisionConflict => {
                         t.conflict = true;
                     }
-                    Ok(Reply::Remote(b)) => t.save_error = Some(remote_message(&b)),
-                    Err(e) => t.save_error = Some(e),
+                    Ok(Reply::Remote(b)) => t.save_error = Some(ViewError::Remote(b)),
+                    Err(f) => t.save_error = Some(ViewError::Failed(f)),
                 }
                 cx.notify();
             })
@@ -1482,8 +1495,8 @@ impl Render for ProfilesView {
             .gap(SP_4)
             .overflow_y_scroll();
 
-        if let Some(e) = &self.error {
-            body = body.child(banner(e.clone(), BadgeKind::Error));
+        if let Some(e) = self.error_text() {
+            body = body.child(banner(e, BadgeKind::Error));
         }
         if let Some(n) = &self.notice {
             body = body.child(banner(n.text(), BadgeKind::Ok));
@@ -1498,8 +1511,8 @@ impl Render for ProfilesView {
         {
             body = body.child(self.merge_card(cx));
         }
-        if let Some(e) = &self.save_error {
-            body = body.child(banner(e.clone(), BadgeKind::Error));
+        if let Some(e) = self.save_error_text() {
+            body = body.child(banner(e, BadgeKind::Error));
         }
         if self.conflict {
             body = body.child(self.conflict_card(cx));
@@ -2227,6 +2240,7 @@ impl ProfilesView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::remote_message;
     use crate::ipc::ErrorBody;
 
     fn prof(name: &str) -> Profile {
@@ -3503,7 +3517,7 @@ mod tests {
     }
 
     /// What `load` returns for one profile, `game.exe`, saved with `delay_ms`.
-    fn loaded(delay_ms: u64, revision: &str) -> Result<Reply<Data>, String> {
+    fn loaded(delay_ms: u64, revision: &str) -> Result<Reply<Data>, Failure> {
         let mut p = prof("game.exe");
         p.delay_ms = delay_ms;
         Ok(Reply::Ok(Data {
@@ -3578,11 +3592,43 @@ mod tests {
         assert_eq!(delay_and_conflicts(&mut cx, &view), ("200".into(), vec![]));
         assert!(element(&mut cx, "merge-keep-mine").is_none());
         // The save went out (tests have no resident, so it fails there) and kept the form.
-        let save_error = cx.update(|_, app| view.read(app).save_error.clone());
+        let save_error = cx.update(|_, app| view.read(app).save_error_text());
         assert_eq!(
             save_error.as_deref(),
             Some(&*i18n::t("common.error.resident_unreachable"))
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_load_error_is_shown_in_the_language_current_at_render(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open_view(cx);
+        cx.run_until_parked();
+        let body = ErrorBody::new(ErrorCode::WindowGone, "gone");
+        cx.update(|_, app| view.update(app, |v, cx| v.apply_load(Ok(Reply::Remote(body)), cx)));
+        let shown = |cx: &mut VisualTestContext| cx.update(|_, app| view.read(app).error_text());
+        let en = shown(&mut cx).expect("error shown");
+        i18n::set_locale(Locale::Es);
+        let es_sentence = i18n::t("common.error.window_gone").into_owned();
+        let es = shown(&mut cx).expect("error shown");
+        assert_ne!(en, es, "the error follows the language");
+        assert!(es.starts_with(&es_sentence), "{es}");
+        assert!(es.ends_with("(window_gone)"), "{es}");
+    }
+
+    #[gpui_kit::test]
+    fn a_save_error_is_shown_in_the_language_current_at_render(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = typed_over_an_outside_change(cx);
+        click(&mut cx, "merge-keep-mine");
+        cx.run_until_parked();
+        let shown =
+            |cx: &mut VisualTestContext| cx.update(|_, app| view.read(app).save_error_text());
+        let en = shown(&mut cx).expect("save error shown");
+        i18n::set_locale(Locale::Es);
+        let es = shown(&mut cx).expect("save error shown");
+        assert_ne!(en, es, "the error follows the language");
+        assert_eq!(es, i18n::t("common.error.resident_unreachable"));
     }
 
     /// `game.exe` twice: any window and exact title "Menu".
@@ -3590,7 +3636,7 @@ mod tests {
         plain_delay: u64,
         menu_delay: u64,
         revision: &str,
-    ) -> Result<Reply<Data>, String> {
+    ) -> Result<Reply<Data>, Failure> {
         let mut plain = prof("game.exe");
         plain.delay_ms = plain_delay;
         let mut menu = titled("game.exe", "Menu");
@@ -3784,7 +3830,7 @@ mod tests {
     }
 
     /// `loaded`-like data with these ignore entries and no profiles.
-    fn loaded_ignore(entries: &[(&str, &str)]) -> Result<Reply<Data>, String> {
+    fn loaded_ignore(entries: &[(&str, &str)]) -> Result<Reply<Data>, Failure> {
         let entry = |(p, c): &(&str, &str)| IgnoreEntry {
             process: (!p.is_empty()).then(|| (*p).to_owned()),
             class: (!c.is_empty()).then(|| (*c).to_owned()),

@@ -20,7 +20,7 @@ use super::theme::{
     HIT, SP_1, SP_2, SP_3, TEXT_MD, TEXT_SM, card, danger, primary_button, secondary_button,
     text_muted,
 };
-use super::{Reply, ipc_call, json_err, remote_message, split};
+use super::{Reply, ViewError, ipc_call, json_err, split};
 use crate::i18n;
 use crate::ipc::SetProfilesParams;
 use crate::profiles::{EXCLUDED, EXCLUDED_CLASSES, IgnoreEntry, IgnoreKey, is_excluded};
@@ -131,7 +131,7 @@ pub struct IgnoreList {
     pub locked: bool,
     busy: bool,
     error: Option<InputError>,
-    call_error: Option<String>,
+    call_error: Option<ViewError>,
     /// An add went through: empty the inputs at the next render (it needs the window).
     clear: bool,
     _subs: Vec<Subscription>,
@@ -202,7 +202,7 @@ impl IgnoreList {
                 let body = serde_json::to_value(params).map_err(json_err)?;
                 Ok(match split(c.call("set_profiles", body))? {
                     Reply::Ok(_) => None,
-                    Reply::Remote(b) => Some(remote_message(&b)),
+                    Reply::Remote(b) => Some(b),
                 })
             })
             .await;
@@ -213,13 +213,19 @@ impl IgnoreList {
                         t.clear = clear;
                         cx.emit(Saved);
                     }
-                    Ok(Some(m)) | Err(m) => t.call_error = Some(m),
+                    Ok(Some(b)) => t.call_error = Some(ViewError::Remote(b)),
+                    Err(f) => t.call_error = Some(ViewError::Failed(f)),
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The call error in the current language.
+    fn call_error_text(&self) -> Option<String> {
+        self.call_error.as_ref().map(ViewError::text)
     }
 }
 
@@ -353,7 +359,7 @@ impl Render for IgnoreList {
                         .test_support(),
                 )
             })
-            .when_some(self.call_error.clone(), |c, m| {
+            .when_some(self.call_error_text(), |c, m| {
                 c.child(
                     div()
                         .id("ignore-call-error")
@@ -457,5 +463,37 @@ mod tests {
         );
         i18n::set_locale(Locale::Es);
         assert_eq!(entry_label(&entry(None, Some("X"))), "clase X");
+    }
+
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    #[gpui_kit::test]
+    fn a_failed_call_is_shown_in_the_language_current_at_render(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| IgnoreList::new(w, cx))).unwrap()
+        });
+        let mut cx = gpui_kit::VisualTestContext::from_window(win, cx);
+        // Tests have no resident: the call fails as "unreachable".
+        let params = add_params(entry(Some("game.exe"), None));
+        cx.update(|_, app| view.update(app, |v, cx| v.send(params, true, cx)));
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, app| view.read(app).call_error_text())
+        };
+        let en = shown(&mut cx).expect("call error shown");
+        i18n::set_locale(Locale::Es);
+        let es = shown(&mut cx).expect("call error shown");
+        assert_ne!(en, es, "the error follows the language");
+        assert_eq!(es, i18n::t("common.error.resident_unreachable"));
     }
 }
