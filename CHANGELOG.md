@@ -2,6 +2,16 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.12] - 2026-11-29
+
+### 🚀 Features
+
+- *(profiles)* Lock the mouse to a managed window
+
+### 📚 Documentation
+
+- Draw the banner's islands in golden-ratio proportions
+
 ## [0.2.11] - 2026-11-28
 
 ### 🚀 Features
