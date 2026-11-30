@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-11-30
+
+### 🚀 Features
+
+- *(cli)* Console shattered-islands.exe and shattered-islands-gui.exe, with -v/--version
+
 ## [0.3.0] - 2026-11-30
 
 ### 🚀 Features
