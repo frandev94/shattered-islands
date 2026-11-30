@@ -1,5 +1,6 @@
 //! In-memory desktop standing in for the calls the mouse lock makes, under `cfg(test)` only:
-//! the cursor clip, the foreground window and the client area of a window. Unit tests drive
+//! the cursor clip, the foreground window and the client area of a window, plus one injectable
+//! failure of `win32::get_styles`. Unit tests drive
 //! the engine against it, so `cargo test` never confines the real cursor or reads the real
 //! foreground. State is per thread; call [`reset`] at the start of a test (with a single test
 //! thread the tests share one).
@@ -33,6 +34,8 @@ pub struct Desktop {
     pub probe: Option<PathBuf>,
     /// What `probe` held at each `ClipCursor` call (`None`: unreadable).
     pub probed: Vec<Option<String>>,
+    /// Makes `win32::get_styles` fail (the first call of a style pass).
+    pub fail_get_styles: bool,
 }
 
 impl Desktop {
@@ -45,6 +48,7 @@ impl Desktop {
             fail_clip: false,
             probe: None,
             probed: Vec::new(),
+            fail_get_styles: false,
         }
     }
 }

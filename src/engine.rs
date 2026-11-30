@@ -1001,15 +1001,22 @@ impl Engine {
         }
     }
 
-    /// Applies `plan` (from the profile the caller matched) with no reply to send; failures go to
-    /// the tray status and are remembered in `auto_failed`.
+    /// Applies `plan` (from the profile the caller matched) with no reply to send; failures are
+    /// remembered through [`Self::remember_auto_failure`].
     fn apply_auto(&mut self, h: HWND, plan: Result<Plan, ErrorBody>) {
         let res = plan.and_then(|plan| self.apply_window(h, &plan, &mut None));
-        if let Err(e) = res
-            && e.code != ErrorCode::Busy
-        {
-            self.auto_failed.insert(win32::hwnd_to_isize(h));
-            self.note(e.message);
+        if let Err(e) = res {
+            self.remember_auto_failure(win32::hwnd_to_isize(h), &e);
+        }
+    }
+
+    /// A failed automatic apply or delayed style pass of `raw`: noted in the tray status and
+    /// remembered in `auto_failed`, so its title changes do not retry it, unless it only met
+    /// another operation in progress (`Busy`).
+    fn remember_auto_failure(&mut self, raw: isize, e: &ErrorBody) {
+        if e.code != ErrorCode::Busy {
+            self.auto_failed.insert(raw);
+            self.note(e.message.clone());
         }
     }
 
@@ -1714,7 +1721,7 @@ impl Engine {
                 self.sync_clip();
             }
             Err(e) => {
-                self.note(e.message.clone());
+                self.remember_auto_failure(raw, &e);
                 self.fail_pending(raw, e);
                 let _ = self.restore_window(raw);
             }
@@ -2835,6 +2842,48 @@ mod tests {
         forced_is_the_final_size_off_target_and_the_guards_at_target(h);
         every_exit_during_the_wait_answers_the_reply(h);
         reassert_time_deviation_reaches_the_guard(h);
+        a_failed_delayed_style_pass_is_remembered(h);
+    }
+
+    /// A delayed style pass that fails (the fake makes `get_styles` fail, the first call of
+    /// `write_geometry`) is remembered like a failed immediate apply: the reply fails, the window
+    /// is restored and forgotten, and a title change is no longer worth matching.
+    fn a_failed_delayed_style_pass_is_remembered(h: HWND) {
+        win32::fake::reset();
+        let raw = win32::hwnd_to_isize(h);
+        let before = win32::get_styles(h).unwrap();
+        let (tx, mut rx) = oneshot::channel();
+        let mut m = managed_now(h, before.1);
+        m.delayed_until = Some(100);
+        m.pending = Some(Pending {
+            reply: Some(Reply { id: Id::Num(1), tx }),
+            started: 0,
+            first_dev: None,
+            frame_back_seen: false,
+            deadline: PENDING_GRACE_MS,
+            answer_at: None,
+            warnings: Vec::new(),
+        });
+        let mut e = bare_engine();
+        e.managed.insert(raw, m);
+        e.tick_at(99);
+        assert!(e.managed.contains_key(&raw), "before the deadline");
+        assert!(e.auto_failed.is_empty());
+        assert!(unanswered(&mut rx));
+        desk(|d| d.fail_get_styles = true);
+        e.tick_at(100);
+        desk(|d| d.fail_get_styles = false);
+        assert!(e.auto_failed.contains(&raw), "failure not remembered");
+        assert!(!e.managed.contains_key(&raw), "window not restored");
+        let failed = rx.try_recv().expect("the reply fails").error;
+        assert_eq!(failed.map(|b| b.code), Some(ErrorCode::Win32Error));
+        let mut titled = profile("g.exe");
+        titled.title_regex = Some("^Main".into());
+        assert!(!rename_worth_matching(
+            &[titled],
+            e.auto_failed.contains(&raw)
+        ));
+        assert_eq!(win32::get_styles(h).unwrap(), before);
     }
 
     /// A managed record of `h` (this process) whose original state is its current one, except
@@ -3076,6 +3125,18 @@ mod tests {
         let raw = -2;
         e.apply_auto(win32::hwnd_from_isize(raw), Ok(Plan::default()));
         assert!(e.auto_failed.contains(&raw));
+    }
+
+    #[test]
+    fn an_auto_failure_is_remembered_unless_busy() {
+        let mut e = bare_engine();
+        e.remember_auto_failure(7, &err(ErrorCode::Busy, "busy"));
+        assert!(e.auto_failed.is_empty());
+        assert_eq!(e.status, None);
+        let msg = "SetWindowLongPtrW(GWL_STYLE) failed (os error 5)";
+        e.remember_auto_failure(7, &err(ErrorCode::Win32Error, msg));
+        assert!(e.auto_failed.contains(&7));
+        assert_eq!(e.status.as_deref(), Some(msg));
     }
 
     #[test]

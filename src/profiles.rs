@@ -422,15 +422,16 @@ thread_local! {
         Default::default();
 }
 
-/// `pattern` compiled under [`REGEX_SIZE_LIMIT`], once per thread; `None` if it is empty or does
-/// not compile.
-fn compiled(pattern: &str) -> Option<regex::Regex> {
+/// `f` applied to `pattern` compiled under [`REGEX_SIZE_LIMIT`] (once per thread, kept in
+/// the cache); `None` if it is empty or does not compile. `f` runs inside the cache borrow,
+/// so it must not use the cache.
+fn with_compiled<T>(pattern: &str, f: impl FnOnce(&regex::Regex) -> T) -> Option<T> {
     if pattern.is_empty() {
         return None;
     }
     REGEXES.with_borrow_mut(|cache| {
         if let Some(re) = cache.get(pattern) {
-            return re.clone();
+            return re.as_ref().map(f);
         }
         if cache.len() >= REGEX_CACHE_MAX {
             cache.clear();
@@ -439,8 +440,9 @@ fn compiled(pattern: &str) -> Option<regex::Regex> {
             .size_limit(REGEX_SIZE_LIMIT)
             .build()
             .ok();
-        cache.insert(pattern.to_owned(), re.clone());
-        re
+        let out = re.as_ref().map(f);
+        cache.insert(pattern.to_owned(), re);
+        out
     })
 }
 
@@ -452,7 +454,7 @@ fn compiled(pattern: &str) -> Option<regex::Regex> {
 /// assert!(!shattered_islands::profiles::title_regex_ok("(oops"));
 /// ```
 pub fn title_regex_ok(pattern: &str) -> bool {
-    compiled(pattern).is_some()
+    with_compiled(pattern, |_| ()).is_some()
 }
 
 /// Precedence of `p` for a window titled `title`: 0 exact title, 1 regex, 2 process only; `None`
@@ -463,9 +465,7 @@ fn rank(p: &Profile, title: &str) -> Option<u8> {
         (Some(t), None) => {
             (!t.trim().is_empty() && norm_title(t) == norm_title(title)).then_some(0)
         }
-        (None, Some(r)) => compiled(r)
-            .is_some_and(|re| re.is_match(title))
-            .then_some(1),
+        (None, Some(r)) => (with_compiled(r, |re| re.is_match(title)) == Some(true)).then_some(1),
         (Some(_), Some(_)) => None,
     }
 }
@@ -1102,6 +1102,36 @@ mod tests {
         assert!(title_regex_ok("^Game \\d+$"));
         assert!(!title_regex_ok(""));
         assert!(!title_regex_ok("(unclosed"));
+    }
+
+    #[test]
+    fn the_regex_cache_is_bounded_and_answers_hits_from_its_entry() {
+        // Test threads are fresh, so the thread-local cache starts empty.
+        assert_eq!(with_compiled("^a", |re| re.is_match("ab")), Some(true));
+        assert_eq!(with_compiled("^a", |re| re.is_match("ab")), Some(true));
+        // A hit must run `f` on the cached entry, not replay the first answer.
+        assert_eq!(with_compiled("^a", |re| re.is_match("ba")), Some(false));
+        // Broken patterns are cached as `None` and never match.
+        assert_eq!(with_compiled("(", |_| ()), None);
+        assert_eq!(with_compiled("(", |_| ()), None);
+        assert!(REGEXES.with_borrow(|c| c.get("(").is_some_and(Option::is_none)));
+        // Empty: no result and no cache key.
+        assert_eq!(with_compiled("", |_| ()), None);
+        assert!(!REGEXES.with_borrow(|c| c.contains_key("")));
+        // Exact boundary: the cache fills to MAX, the next insert starts it over with only itself.
+        REGEXES.with_borrow_mut(|c| c.clear());
+        for i in 0..REGEX_CACHE_MAX {
+            with_compiled(&format!("p{i}"), |_| ());
+            assert_eq!(REGEXES.with_borrow(|c| c.len()), i + 1);
+        }
+        with_compiled("over", |_| ());
+        assert_eq!(REGEXES.with_borrow(|c| c.len()), 1);
+        assert!(REGEXES.with_borrow(|c| c.contains_key("over")));
+        // The bound holds after every insert, not only after a reset.
+        for i in 0..=2 * REGEX_CACHE_MAX {
+            with_compiled(&format!("q{i}"), |_| ());
+            assert!(REGEXES.with_borrow(|c| c.len()) <= REGEX_CACHE_MAX);
+        }
     }
 
     #[test]
