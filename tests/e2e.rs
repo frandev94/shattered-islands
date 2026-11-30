@@ -903,6 +903,66 @@ fn late_frame_place_reasserts() {
     expect_restored(&mut c, &w);
 }
 
+/// A game that only restores its frame (`--mode revert-style`): `place` reports `fights_back`
+/// with `style: true` and no forced size, and the window stays at the target.
+/// Creates real windows (resident + testwin); see module docs.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn style_only_fight_reports_style_and_no_forced_size() {
+    let (_h, mut c, w) = setup(
+        "style_only_fight_reports_style_and_no_forced_size",
+        &["--mode", "revert-style"],
+    );
+    let r = place(&mut c, w.hwnd, RIGHT);
+    assert!(r.applied);
+    let got = codes(&r.warnings);
+    assert!(
+        !got.contains(&"size_forced") && !got.contains(&"position_forced"),
+        "{got:?}"
+    );
+    assert_eq!(
+        warning(&r.warnings, "fights_back").data,
+        json!({ "style": true })
+    );
+    assert_eq!(r.r#final, r.target);
+    expect_restored(&mut c, &w);
+}
+
+/// A game that restores its frame at once and forces its size 30 ms later: the guard gives up
+/// on a size fight, and `place` reports the forced size, which is also its `final`.
+/// Creates real windows (resident + testwin); see module docs.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn style_then_late_size_force_reports_the_forced_size() {
+    let (_h, mut c, w) = setup(
+        "style_then_late_size_force_reports_the_forced_size",
+        &[
+            "--mode",
+            "revert-style",
+            "--revert-style",
+            "2",
+            "--force-size",
+            "30",
+            "--reposition",
+            "keep",
+            "--client",
+            "480x270",
+        ],
+    );
+    let r = place(&mut c, w.hwnd, RIGHT);
+    assert!(r.applied);
+    let (fw, fh) = size_of_rect(r.r#final);
+    assert_ne!(
+        (fw, fh),
+        size_of_rect(r.target),
+        "the island must differ from the forced size"
+    );
+    let fights = warning(&r.warnings, "fights_back");
+    assert_eq!(fights.data, json!({ "forced": { "w": fw, "h": fh } }));
+    assert_eq!(snap(w.hwnd).rect, r.r#final);
+    expect_restored(&mut c, &w);
+}
+
 /// Creates real windows (resident killed and restarted + 2 testwin); see module docs.
 #[test]
 #[ignore = "creates real windows; see module docs"]

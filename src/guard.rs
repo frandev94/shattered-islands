@@ -116,8 +116,9 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// Starts the initial cycle: the caller has just written the target at `now_ms`. The target
-    /// itself is the engine's concern; the guard only sees observations.
+    /// Starts the initial cycle: the caller has just written `target` at `now_ms`. Writing it
+    /// stays the engine's concern; the guard keeps it only to tell a deviation that moved or
+    /// resized the window (`GiveUp::forced`) from one that only restored its frame.
     pub fn new(cfg: GuardConfig, target: Rect, now_ms: u64) -> Self {
         Self {
             cfg,
@@ -237,6 +238,14 @@ impl Guard {
         self.fights_back = true;
         Action::GiveUp {
             forced: self.last_moved,
+        }
+    }
+
+    /// Records a deviation the caller saw while re-asserting, so a game that forces its size
+    /// only by re-assert time still ends as a forced size. Data only: no timing, no budget.
+    pub fn note_deviation(&mut self, rect: Rect) {
+        if self.phase != Phase::Abandoned && rect != self.target {
+            self.last_moved = Some(rect);
         }
     }
 }
@@ -553,6 +562,65 @@ mod tests {
                 forced: Some(FORCED)
             }
         );
+    }
+
+    #[test]
+    fn deviation_seen_at_reassert_time_is_the_forced_rect() {
+        let mut g = guard();
+        // The game restores its frame first: at the target, frame back.
+        assert_eq!(
+            g.on_observation(20, dev(TARGET, true)),
+            Action::ReassertAt(70)
+        );
+        // By re-assert time it also forced its size; the engine reports what it saw.
+        g.note_deviation(FORCED);
+        g.on_reasserted(70);
+        assert_eq!(
+            g.on_observation(77, dev(TARGET, true)),
+            Action::ReassertAt(227)
+        );
+        g.on_reasserted(227);
+        assert_eq!(
+            g.on_observation(234, dev(TARGET, true)),
+            Action::GiveUp {
+                forced: Some(FORCED)
+            }
+        );
+    }
+
+    #[test]
+    fn noting_the_target_is_not_a_forced_rect() {
+        let mut g = guard();
+        g.on_observation(20, dev(TARGET, true));
+        g.note_deviation(TARGET);
+        g.on_reasserted(70);
+        g.on_observation(77, dev(TARGET, true));
+        g.on_reasserted(227);
+        assert_eq!(
+            g.on_observation(234, dev(TARGET, true)),
+            Action::GiveUp { forced: None }
+        );
+    }
+
+    #[test]
+    fn noting_a_deviation_changes_no_timing_or_budget() {
+        let mut g = guard();
+        assert_eq!(
+            g.on_observation(20, dev(TARGET, true)),
+            Action::ReassertAt(70)
+        );
+        let before = g.clone();
+        g.note_deviation(FORCED);
+        for t in [0, 69, 70, 71, 619, 620, 5000] {
+            assert_eq!(g.clone().on_tick(t), before.clone().on_tick(t), "tick {t}");
+        }
+        // The re-assert counter is untouched: the second wait is still the 150 ms one.
+        g.on_reasserted(70);
+        assert_eq!(
+            g.on_observation(77, dev(TARGET, true)),
+            Action::ReassertAt(227)
+        );
+        assert!(!g.fights_back());
     }
 
     #[test]
