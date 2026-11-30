@@ -36,8 +36,11 @@ struct Mcp {
 
 impl Mcp {
     fn spawn(h: &Harness) -> Self {
-        let mut child = h
-            .command(&["mcp"])
+        Self::spawn_cmd(h.command(&["mcp"]))
+    }
+
+    fn spawn_cmd(mut cmd: std::process::Command) -> Self {
+        let mut child = cmd
             .env("SHATTERED_ISLANDS_LANG", "en")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -288,6 +291,22 @@ fn mcp_refuses_to_start_beside_an_older_version() {
         !h.pipe_reachable(Duration::ZERO),
         "no resident may start beside an older version"
     );
+    m.finish();
+}
+
+/// With no GUI exe beside the console exe, mcp cannot start a resident (and so is safe to run
+/// here): the tool error must name the missing path.
+#[test]
+fn mcp_names_the_missing_gui_exe() {
+    let h = Harness::new("mcp_names_the_missing_gui_exe");
+    let dir = h.console_copy("solo");
+    let mut m = Mcp::spawn_cmd(h.command_in(&dir, &["mcp"]));
+    m.initialize();
+    let r = m.call("list_islands", json!({}));
+    assert!(is_error(&r), "{r}");
+    let t = text(&r);
+    assert!(t.contains("shattered-islands-gui.exe not found"), "{r}");
+    assert!(!t.contains("os error"), "{r}");
     m.finish();
 }
 

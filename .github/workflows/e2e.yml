@@ -87,6 +87,10 @@ jobs:
                                    capture_output=True, text=True, check=True).stdout
               return sorted(int(r[1]) for r in csv.reader(io.StringIO(out)) if len(r) > 1 and r[0].lower() == image)
 
+          def resident_pids():
+              """The resident runs in the GUI exe; the console exe is the CLI and MCP, which may start it."""
+              return sorted(pids("shattered-islands.exe") + pids("shattered-islands-gui.exe"))
+
           def appdata_state():
               """None when the directory is absent, else the sha256 of every file in it."""
               if not APPDATA.exists():
@@ -126,7 +130,7 @@ jobs:
 
           def check_hygiene(after):
               testwin = pids("testwin.exe")
-              resident = pids("shattered-islands.exe")
+              resident = resident_pids()
               tmp_clean = not E2E_TMP.exists() or not any(E2E_TMP.iterdir())
               appdata_same = appdata_state() == appdata_before
               ok = not testwin and resident == resident_before and tmp_clean and appdata_same
@@ -162,7 +166,7 @@ jobs:
 
           def main():
               global resident_before, testwin_before, appdata_before
-              resident_before = pids("shattered-islands.exe")
+              resident_before = resident_pids()
               testwin_before = pids("testwin.exe")
               appdata_before = appdata_state()
 
@@ -209,9 +213,9 @@ jobs:
               out += [f"| {n} | {r} | {p} | {f} | {c} | {'ok' if ok else 'FAILED'} |" for n, r, p, f, c, ok in suites]
               state = "absent" if appdata_before is None else f"{len(appdata_before)} file(s)"
               out += ["", "## Hygiene", "",
-                      f"Before: shattered-islands.exe PIDs {resident_before}, testwin.exe PIDs {testwin_before}, "
+                      f"Before: shattered-islands(-gui).exe PIDs {resident_before}, testwin.exe PIDs {testwin_before}, "
                       f"%APPDATA%\\ShatteredIslands {state}.", "",
-                      "| after | testwin.exe | shattered-islands.exe PIDs | target/e2e-tmp | %APPDATA%\\ShatteredIslands | status |",
+                      "| after | testwin.exe | shattered-islands(-gui).exe PIDs | target/e2e-tmp | %APPDATA%\\ShatteredIslands | status |",
                       "|---|---|---|---|---|---|"]
               out += ["| " + " | ".join(cell(v) for v in row) + " |" for row in hygiene]
               out += ["", "## Result", ""] + ([f"- {cell(f)}" for f in failures] or ["All green."])

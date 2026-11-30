@@ -41,18 +41,28 @@ fn value_name(base: &str, suffix: Option<&str>) -> String {
     }
 }
 
-/// What to do with the pre-rename Run value found at start.
+/// What to do with the Run values found at start.
 #[derive(Debug, PartialEq, Eq)]
 enum RunFix {
-    /// No old value: nothing to do.
+    /// Nothing to fix.
     Keep,
-    /// An old value exists: write the new one and drop the old.
+    /// A pre-rename value exists: write the new one and drop the old.
     MoveLegacy,
+    /// The value starts the console exe, which a shell would wait for: start the GUI exe instead.
+    RewriteToGui,
 }
 
-fn run_fix(legacy: Option<&str>) -> RunFix {
+/// `legacy` is the pre-rename Run value, `current` the one under the current name (both unquoted
+/// commands as stored).
+fn run_fix(legacy: Option<&str>, current: Option<&str>) -> RunFix {
     if legacy.is_some() {
         RunFix::MoveLegacy
+    } else if current.is_some_and(|c| {
+        Path::new(stored_exe(c))
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("shattered-islands.exe"))
+    }) {
+        RunFix::RewriteToGui
     } else {
         RunFix::Keep
     }
@@ -277,19 +287,24 @@ pub fn status() -> Result<Autostart> {
     let stored = read_value(RUN_KEY, &name, ValueKind::Text)?.map(|b| utf16_string(&b));
     let disabled =
         read_value(APPROVED_KEY, &name, ValueKind::Binary)?.is_some_and(|b| approved_disabled(&b));
-    let exe = std::env::current_exe().unwrap_or_default();
-    Ok(classify(stored.as_deref(), disabled, &exe))
+    Ok(classify_for_gui(stored.as_deref(), disabled))
 }
 
-/// Starts this exe at sign-in. Also clears Task Manager's "Disabled" mark: the choice made here wins.
+/// [`classify`] for the GUI exe: it is what the Run entry must start.
+fn classify_for_gui(stored: Option<&str>, disabled: bool) -> Autostart {
+    classify(stored, disabled, &crate::gui_exe().unwrap_or_default())
+}
+
+/// What the Run entry stores: the GUI exe, as its Scoop `current` twin when that exists.
+fn entry_command() -> Result<String> {
+    let gui = crate::gui_exe().map_err(|e| call_err("current_exe", e.into()))?;
+    Ok(command_line(&autostart_exe(&gui, Path::exists)))
+}
+
+/// Starts the GUI exe at sign-in. Also clears Task Manager's "Disabled" mark: the choice made here wins.
 pub fn enable() -> Result<()> {
     let name = current_name();
-    let exe = std::env::current_exe().map_err(|e| call_err("current_exe", e.into()))?;
-    write_string(
-        RUN_KEY,
-        &name,
-        &command_line(&autostart_exe(&exe, Path::exists)),
-    )?;
+    write_string(RUN_KEY, &name, &entry_command()?)?;
     delete_value(APPROVED_KEY, &name)
 }
 
@@ -299,23 +314,25 @@ pub fn disable() -> Result<()> {
     delete_value(APPROVED_KEY, &name)
 }
 
-/// Moves a pre-rename entry (`Borderless Shatter[ (<s>)]`) to the new name: the new Run value starts
-/// this exe, Task Manager's approval mark follows, then the old value and mark go. The user's
-/// start-at-sign-in choice survives the rename.
+/// Fixes the Run entries left by an older version at start: moves a pre-rename entry
+/// (`Borderless Shatter[ (<s>)]`) to the new name (the new Run value starts the GUI exe, Task
+/// Manager's approval mark follows, then the old value and mark go), and points a value that starts
+/// the console exe at the GUI exe (the approval mark stays). The user's start-at-sign-in choice
+/// survives both.
 pub fn migrate_legacy() -> Result<()> {
     let suffix = crate::ipc::pipe::instance_suffix().ok().flatten();
     let old = value_name(LEGACY_BASE_NAME, suffix.as_deref());
     let new = value_name(BASE_NAME, suffix.as_deref());
     let legacy = read_value(RUN_KEY, &old, ValueKind::Text)?.map(|b| utf16_string(&b));
-    if run_fix(legacy.as_deref()) == RunFix::Keep {
+    let current = read_value(RUN_KEY, &new, ValueKind::Text)?.map(|b| utf16_string(&b));
+    let fix = run_fix(legacy.as_deref(), current.as_deref());
+    if fix == RunFix::Keep {
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|e| call_err("current_exe", e.into()))?;
-    write_string(
-        RUN_KEY,
-        &new,
-        &command_line(&autostart_exe(&exe, Path::exists)),
-    )?;
+    write_string(RUN_KEY, &new, &entry_command()?)?;
+    if fix == RunFix::RewriteToGui {
+        return Ok(());
+    }
     if let Some(blob) = read_value(APPROVED_KEY, &old, ValueKind::Binary)? {
         write_value(APPROVED_KEY, &new, REG_BINARY, &blob)?;
     }
@@ -355,13 +372,61 @@ mod tests {
     }
 
     #[test]
-    fn run_fix_moves_only_an_existing_legacy_value() {
-        assert_eq!(run_fix(None), RunFix::Keep);
+    fn run_fix_moves_a_legacy_value_whatever_the_new_one_holds() {
+        let legacy = Some(r#""C:\old\borderless-shatter.exe""#);
+        assert_eq!(run_fix(legacy, None), RunFix::MoveLegacy);
+        assert_eq!(run_fix(Some(""), None), RunFix::MoveLegacy);
+        let console = Some(r#""C:\x\shattered-islands.exe""#);
+        assert_eq!(run_fix(legacy, console), RunFix::MoveLegacy);
+    }
+
+    #[test]
+    fn run_fix_keeps_when_there_is_nothing_to_fix() {
+        assert_eq!(run_fix(None, None), RunFix::Keep);
+        assert_eq!(run_fix(None, Some("")), RunFix::Keep);
+        for gui in [
+            r#""C:\x\shattered-islands-gui.exe""#,
+            r#""C:\x\Shattered-Islands-GUI.EXE" extra"#,
+            r"C:\x\shattered-islands-gui.exe",
+        ] {
+            assert_eq!(run_fix(None, Some(gui)), RunFix::Keep, "{gui}");
+        }
+        let other = r#""C:\x\other\shattered-islands.exe.bak""#;
+        assert_eq!(run_fix(None, Some(other)), RunFix::Keep);
+    }
+
+    #[test]
+    fn run_fix_points_a_console_exe_value_at_the_gui_exe() {
+        for console in [
+            r#""C:\Users\u\scoop\apps\shattered-islands\current\shattered-islands.exe""#,
+            r#""C:\x\SHATTERED-ISLANDS.EXE" extra"#,
+            r"C:\x\shattered-islands.exe",
+        ] {
+            assert_eq!(
+                run_fix(None, Some(console)),
+                RunFix::RewriteToGui,
+                "{console}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_run_entry_starts_the_gui_exe() {
+        let gui = crate::gui_exe().expect("gui exe");
+        assert_eq!(entry_command().expect("command"), command_line(&gui));
+    }
+
+    #[test]
+    fn status_is_judged_against_the_gui_exe() {
+        let gui = crate::gui_exe().expect("gui exe");
+        let gui_cmd = command_line(&gui);
+        assert_eq!(classify_for_gui(Some(&gui_cmd), false), Autostart::On);
+        let me = std::env::current_exe().expect("current exe");
+        let console = command_line(&me);
         assert_eq!(
-            run_fix(Some(r#""C:\old\borderless-shatter.exe""#)),
-            RunFix::MoveLegacy
+            classify_for_gui(Some(&console), false),
+            Autostart::OnOtherPath(me.display().to_string())
         );
-        assert_eq!(run_fix(Some("")), RunFix::MoveLegacy);
     }
 
     #[test]

@@ -21,6 +21,8 @@ A "Start at sign-in" switch in the panel (next to the language selector) and a c
 
 Installed with Scoop, the program runs from a folder named after its version (`...\apps\shattered-islands\<version>\`), which `scoop update` stops using and `scoop cleanup` deletes. When the version-independent `...\apps\shattered-islands\current\` path exists, the entry stores that path instead, so it keeps starting the program after an update. That `current` path counts as this copy; an entry that names an older version folder shows as another copy, and turning the switch on again repairs it.
 
+The entry starts `shattered-islands-gui.exe`, the program with the tray and the panel. An entry written by an older version that starts the console exe `shattered-islands.exe` is pointed at the GUI exe the next time the program starts.
+
 ## Version mismatch
 
 If the resident that is running comes from another version (a different IPC protocol), the panel says so in the sidebar and sends it no request until you restart it, the same way the CLI and the MCP server refuse it.

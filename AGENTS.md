@@ -29,19 +29,21 @@ Short map; module roles, the event loop, the IPC protocol, data files and invari
 | `ARCHITECTURE.md`, `CONTRIBUTING.md` | Code organisation; build, test and contribution rules. |
 | `locales/` | i18n catalogs: `en/` (source of truth) and `es/`, one JSON file per area. |
 | `tests/`, `examples/testwin.rs` | Integration suites and the fake game window they drive. |
-| `src/` | The crate (Rust): library + `shattered-islands` binary. |
+| `src/` | The crate (Rust): library plus the console binary `shattered-islands` (CLI and MCP) and the GUI binary `shattered-islands-gui` (`src/bin/`; tray and panel). |
 | `target/` | Build output, ignored by git. |
 
 ## Development Commands
 
 ```bash
-cargo build                                # debug: target/debug/shattered-islands.exe (console visible)
-cargo build --release                      # release: windows subsystem, LTO, stripped
+cargo build                                # debug: target/debug/shattered-islands.exe and shattered-islands-gui.exe (console visible)
+cargo build --release                      # release: LTO, stripped; the GUI exe is a windows subsystem program
 cargo test                                 # lib unit tests (headless GUI included) + properties, i18n, cli, mcp tests; ignored suites: see Testing & QA
 cargo clippy --all-targets -- -D warnings  # must be clean
 cargo fmt --check
 shattered-islands.exe mcp                  # MCP server over stdio
 shattered-islands.exe list-windows         # CLI; see `shattered-islands help` (resident must be running)
+shattered-islands.exe -v                   # prints `shattered-islands <version>`; needs no resident
+shattered-islands-gui.exe                  # the tray resident (`shattered-islands.exe` with no arguments starts it)
 ```
 
 - Profiles: `%APPDATA%\ShatteredIslands\profiles.json` (created empty on first run). For manual tests, run the exe with `APPDATA` and `LOCALAPPDATA` pointing to temp folders, and `SHATTERED_ISLANDS_INSTANCE` set to a short suffix (1 to 32 characters of `A-Za-z0-9-`; an invalid value is refused, see Testing & QA), so the real profiles and state are untouched.

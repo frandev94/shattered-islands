@@ -285,6 +285,7 @@ pub const EXCLUDED: &[&str] = &[
     "taskmgr.exe",
     "borderless-shatter.exe",
     "shattered-islands.exe",
+    "shattered-islands-gui.exe",
     "gameoverlayui.exe",
     "gamebar.exe",
     "gamebarftserver.exe",
@@ -1526,6 +1527,7 @@ mod tests {
             "taskmgr.exe",
             "borderless-shatter.exe",
             "shattered-islands.exe",
+            "shattered-islands-gui.exe",
             "GameOverlayUI.exe",
             "GameBar.exe",
             "GameBarFTServer.exe",
@@ -1548,7 +1550,7 @@ mod tests {
         ] {
             assert!(is_ignored(&[], "game.exe", &c.to_lowercase()), "{c}");
         }
-        assert_eq!((EXCLUDED.len(), EXCLUDED_CLASSES.len()), (16, 11));
+        assert_eq!((EXCLUDED.len(), EXCLUDED_CLASSES.len()), (17, 11));
         assert!(!is_ignored(&[], "game.exe", "UnityWndClass"));
         assert!(is_ignored(
             &[entry(Some("game.exe"), None)],
