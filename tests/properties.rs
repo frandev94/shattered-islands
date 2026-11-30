@@ -502,6 +502,7 @@ enum Op {
     Deviated(u8, bool),
     Tick,
     Reassert,
+    Note(u8),
     Reset,
 }
 
@@ -536,6 +537,7 @@ fn op() -> impl Strategy<Value = Op> {
         5 => (0u8..3, any::<bool>()).prop_map(|(r, f)| Op::Deviated(r, f)),
         3 => Just(Op::Tick),
         4 => Just(Op::Reassert),
+        2 => (0u8..3).prop_map(Op::Note),
         1 => Just(Op::Reset),
     ]
 }
@@ -600,6 +602,18 @@ fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), Te
                 }
                 None
             }
+            Op::Note(id) => {
+                let rect = guard_rect(i32::from(id));
+                if rect != target {
+                    moved.push(rect);
+                }
+                // Data only: the next tick answers as if nothing was noted.
+                let before = g.clone();
+                g.note_deviation(rect);
+                prop_assert_eq!(g.fights_back(), before.fights_back());
+                prop_assert_eq!(g.clone().on_tick(now), before.clone().on_tick(now));
+                None
+            }
             Op::Reset => {
                 target = guard_rect(1);
                 moved.clear();
@@ -656,7 +670,9 @@ fn run_guard(cfg: GuardConfig, start: u64, steps: &[(u64, Op)]) -> Result<(), Te
                     gave_up = true;
                     announced = None;
                 }
-                Action::Settled | Action::None => {}
+                // A settled cycle is over: the next deviation starts a new one.
+                Action::Settled => moved.clear(),
+                Action::None => {}
             }
         }
         prop_assert_eq!(g.fights_back(), gave_up);

@@ -450,6 +450,9 @@ struct Pending {
     /// The frame came back at some point of the settle window, even if re-asserted since.
     frame_back_seen: bool,
     deadline: u64,
+    /// Set when the guard gave up while a reply waits: the answer is due then, one settle window
+    /// later, so a game that forces its size a few ms after the give-up is still reported.
+    answer_at: Option<u64>,
     warnings: Vec<Warning>,
 }
 
@@ -1068,6 +1071,13 @@ impl Engine {
                 m.forced = forced;
                 m.settling = false;
                 m.reassert_due = None;
+                let deferred = match m.pending.as_mut() {
+                    Some(p) if p.reply.is_some() => {
+                        p.answer_at = Some(now.saturating_add(GuardConfig::default().settle_ms));
+                        true
+                    }
+                    _ => false,
+                };
                 let msg = match forced {
                     Some(f) => format!(
                         "{}: the game fights back and forces {}x{}",
@@ -1078,7 +1088,11 @@ impl Engine {
                     None => format!("{}: the game fights back and restores its frame", m.process),
                 };
                 self.note(msg);
-                self.complete_pending(raw, false);
+                // A reply waits one settle window past the give-up (the tick answers it): the
+                // game may still force its size a few ms later.
+                if !deferred {
+                    self.complete_pending(raw, false);
+                }
             }
             Action::Settled => {
                 if let Some(m) = self.managed.get_mut(&raw) {
@@ -1109,6 +1123,13 @@ impl Engine {
         {
             p.first_dev.get_or_insert(now);
             p.frame_back_seen |= frame_back;
+        }
+        // The game may have forced its size since the deviation that planned this re-assert:
+        // tell the guard, or a give-up would report a frame-only fight (data only).
+        if let Some(Observation::Deviated { rect, .. }) = obs
+            && let Some(g) = m.guard.as_mut()
+        {
+            g.note_deviation(rect);
         }
         match obs {
             None => self.prune(),
@@ -1149,6 +1170,10 @@ impl Engine {
     /// One tick of the periodic timer: delayed style passes, guard polling, reply deadlines, diagnoses.
     fn tick(&mut self) {
         let now = self.now();
+        self.tick_at(now);
+    }
+
+    fn tick_at(&mut self, now: u64) {
         let delayed: Vec<isize> = self
             .managed
             .iter()
@@ -1174,7 +1199,11 @@ impl Engine {
         let late: Vec<isize> = self
             .managed
             .iter()
-            .filter(|(_, m)| m.pending.as_ref().is_some_and(|p| p.deadline <= now))
+            .filter(|(_, m)| {
+                m.pending
+                    .as_ref()
+                    .is_some_and(|p| p.deadline <= now || p.answer_at.is_some_and(|t| t <= now))
+            })
             .map(|(&raw, _)| raw)
             .collect();
         for raw in late {
@@ -1247,7 +1276,9 @@ impl Engine {
         let mut warnings = p.warnings;
         warnings.extend(outcome_warnings(target, fin, frame_back, after_ms));
         if m.guard.as_ref().is_some_and(Guard::fights_back) {
-            let data = match m.forced {
+            // The window is read now, one settle window after the give-up: a size the game
+            // forced meanwhile is a forced size even if the guard only saw its frame come back.
+            let data = match (fin != target).then_some(fin).or(m.forced) {
                 Some(f) => json!({ "forced": { "w": f.width(), "h": f.height() } }),
                 None => json!({ "style": true }),
             };
@@ -1467,6 +1498,7 @@ impl Engine {
             deadline: now
                 .saturating_add(plan.delay_ms)
                 .saturating_add(PENDING_GRACE_MS),
+            answer_at: None,
             warnings,
         });
         if delayed {
@@ -2798,6 +2830,11 @@ mod tests {
         topmost_is_recorded_readopted_and_cleared(h);
         failed_topmost_is_not_recorded(h);
         ignored_window_is_refused_by_apply_place_and_diagnose(h);
+        guard_give_up_answers_one_settle_window_later(h);
+        a_size_forced_during_the_wait_is_what_the_reply_reports(h);
+        forced_is_the_final_size_off_target_and_the_guards_at_target(h);
+        every_exit_during_the_wait_answers_the_reply(h);
+        reassert_time_deviation_reaches_the_guard(h);
     }
 
     /// A managed record of `h` (this process) whose original state is its current one, except
@@ -3647,5 +3684,213 @@ mod tests {
             "a later apply without it keeps the lock"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An engine whose managed `h` has a place reply pending and whose guard, aimed at `target`,
+    /// has just given up (three frame-only deviations in a row); the test feeds the give-up.
+    fn waiting_engine(h: HWND, target: Rect) -> (Engine, isize, oneshot::Receiver<Response>) {
+        let raw = win32::hwnd_to_isize(h);
+        let (tx, rx) = oneshot::channel();
+        let mut m = managed_now(h, 0);
+        m.target = target;
+        let mut g = Guard::new(GuardConfig::default(), target, 0);
+        let frame_only = Observation::Deviated {
+            rect: target,
+            frame_back: true,
+        };
+        g.on_observation(20, frame_only);
+        g.on_reasserted(70);
+        g.on_observation(77, frame_only);
+        g.on_reasserted(227);
+        assert_eq!(
+            g.on_observation(234, frame_only),
+            Action::GiveUp { forced: None }
+        );
+        m.guard = Some(g);
+        m.pending = Some(Pending {
+            reply: Some(Reply { id: Id::Num(1), tx }),
+            started: 0,
+            first_dev: None,
+            frame_back_seen: false,
+            deadline: PENDING_GRACE_MS,
+            answer_at: None,
+            warnings: Vec::new(),
+        });
+        let mut e = bare_engine();
+        e.managed.insert(raw, m);
+        (e, raw, rx)
+    }
+
+    fn unanswered(rx: &mut oneshot::Receiver<Response>) -> bool {
+        matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+    }
+
+    fn applied(resp: Response) -> ApplyResult {
+        serde_json::from_value(resp.result.expect("an ok reply")).unwrap()
+    }
+
+    /// A give-up with a reply pending answers one settle window later, from the tick, with the
+    /// window as it is then; a settle and a give-up without a reply are unchanged.
+    fn guard_give_up_answers_one_settle_window_later(h: HWND) {
+        let here = win32::window_rect(h).unwrap();
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        assert!(unanswered(&mut rx), "answered at the give-up instant");
+        assert!(e.managed[&raw].pending.is_some());
+        e.tick_at(1599);
+        assert!(unanswered(&mut rx), "answered inside the settle window");
+        e.tick_at(1600);
+        let res = applied(rx.try_recv().expect("answered one settle window later"));
+        assert!(!res.settled);
+        assert_eq!(res.r#final, here);
+        let got: Vec<_> = (res.warnings.iter())
+            .filter(|w| w.code != "style_reverted")
+            .map(|w| (&w.code[..], &w.data))
+            .collect();
+        assert_eq!(got, [("fights_back", &json!({ "style": true }))]);
+        assert!(e.managed[&raw].pending.is_none());
+
+        // Settled answers at once, as before.
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        if let Some(m) = e.managed.get_mut(&raw) {
+            m.guard = Some(Guard::new(GuardConfig::default(), here, 0));
+        }
+        e.handle_action(raw, Action::Settled, 1000);
+        assert!(applied(rx.try_recv().expect("answered")).settled);
+
+        // No reply to wait for: nothing is kept pending.
+        let (mut e, raw, _rx) = waiting_engine(h, here);
+        if let Some(p) = e.managed.get_mut(&raw).and_then(|m| m.pending.as_mut()) {
+            p.reply = None;
+        }
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        assert!(e.managed[&raw].pending.is_none());
+    }
+
+    /// The window changes during the wait: `final`, `size_forced` and `fights_back.forced` all
+    /// report the window as it is when the answer is sent, not as it was at the give-up.
+    fn a_size_forced_during_the_wait_is_what_the_reply_reports(h: HWND) {
+        let here = win32::window_rect(h).unwrap();
+        let forced = r(10, 20, 310, 220);
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        win32::set_pos(h, forced, win32::SWP_APPLY).unwrap();
+        e.tick_at(1600);
+        win32::set_pos(h, here, win32::SWP_APPLY).unwrap();
+        let res = applied(rx.try_recv().expect("answered"));
+        assert_eq!(res.r#final, forced);
+        let got: Vec<_> = (res.warnings.iter())
+            .filter(|w| w.code != "style_reverted")
+            .map(|w| (&w.code[..], &w.data))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "size_forced",
+                    &json!({ "w": 300, "h": 200, "after_ms": null })
+                ),
+                ("fights_back", &json!({ "forced": { "w": 300, "h": 200 } })),
+            ]
+        );
+    }
+
+    /// The guard's `forced` may be a stale intermediate rect: off the target at answer time
+    /// `fights_back.forced` is the final size (as `size_forced`); at the target it is the guard's.
+    fn forced_is_the_final_size_off_target_and_the_guards_at_target(h: HWND) {
+        let here = win32::window_rect(h).unwrap();
+        let stale = r(0, 0, 480, 270);
+        let forced_of = |target: Rect| {
+            let (mut e, raw, mut rx) = waiting_engine(h, target);
+            e.handle_action(
+                raw,
+                Action::GiveUp {
+                    forced: Some(stale),
+                },
+                1000,
+            );
+            e.tick_at(1600);
+            let res = applied(rx.try_recv().expect("answered"));
+            (res.warnings.into_iter())
+                .find(|w| w.code == "fights_back")
+                .expect("fights_back")
+                .data
+        };
+        let (w, hh) = (here.width(), here.height());
+        assert_eq!(
+            forced_of(r(0, 0, 100, 100)),
+            json!({ "forced": { "w": w, "h": hh } })
+        );
+        assert_eq!(forced_of(here), json!({ "forced": { "w": 480, "h": 270 } }));
+    }
+
+    /// Restore, quit, a closed window and the reply deadline all answer a reply that waits past
+    /// a give-up, so no client hangs.
+    fn every_exit_during_the_wait_answers_the_reply(h: HWND) {
+        let here = win32::window_rect(h).unwrap();
+        let error_of =
+            |rx: &mut oneshot::Receiver<Response>| rx.try_recv().expect("answered").error;
+
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        e.restore_window(raw);
+        assert_eq!(error_of(&mut rx).map(|b| b.code), Some(ErrorCode::Busy));
+
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        e.shutdown();
+        assert_eq!(error_of(&mut rx).map(|b| b.code), Some(ErrorCode::Busy));
+
+        // The hwnd now belongs to another process: the same as a closed window.
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, 1000);
+        if let Some(m) = e.managed.get_mut(&raw) {
+            m.pid += 1;
+        }
+        e.tick_at(1100);
+        assert_eq!(
+            error_of(&mut rx).map(|b| b.code),
+            Some(ErrorCode::WindowGone)
+        );
+
+        // A give-up so late that the settle window would end past the reply deadline.
+        let (mut e, raw, mut rx) = waiting_engine(h, here);
+        e.handle_action(raw, Action::GiveUp { forced: None }, PENDING_GRACE_MS - 100);
+        e.tick_at(PENDING_GRACE_MS - 1);
+        assert!(unanswered(&mut rx));
+        e.tick_at(PENDING_GRACE_MS);
+        assert!(!applied(rx.try_recv().expect("answered at the deadline")).settled);
+    }
+
+    /// A game that restores its frame first and forces its size only by re-assert time: the
+    /// rect `perform_reassert` finds reaches the guard, so the fight ends as a forced size.
+    fn reassert_time_deviation_reaches_the_guard(h: HWND) {
+        let here = win32::window_rect(h).unwrap();
+        let target = r(5, 5, 645, 485);
+        let (mut e, raw, _rx) = waiting_engine(h, target);
+        if let Some(m) = e.managed.get_mut(&raw) {
+            m.guard = Some(Guard::new(GuardConfig::default(), target, 0));
+        }
+        let dev = |frame_back| Observation::Deviated {
+            rect: target,
+            frame_back,
+        };
+        // The first deviation the guard saw is style-only: the window was at the target.
+        let g = e.managed.get_mut(&raw).and_then(|m| m.guard.as_mut());
+        assert_eq!(
+            g.unwrap().on_observation(20, dev(true)),
+            Action::ReassertAt(70)
+        );
+        // By re-assert time the window is not at the target: that rect is what the guard needs.
+        e.perform_reassert(raw, 70);
+        win32::set_pos(h, here, win32::SWP_APPLY).unwrap();
+        let mut g =
+            (e.managed.remove(&raw).and_then(|m| m.guard)).expect("the re-assert kept the guard");
+        assert_eq!(g.on_observation(77, dev(true)), Action::ReassertAt(227));
+        g.on_reasserted(227);
+        assert_eq!(
+            g.on_observation(234, dev(true)),
+            Action::GiveUp { forced: Some(here) }
+        );
     }
 }
