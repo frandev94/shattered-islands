@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.17] - 2026-11-30
+
+### 🚀 Features
+
+- *(packaging)* Install with Scoop from a manifest in the repository
+
 ## [0.2.16] - 2026-11-30
 
 ### 🐛 Bug Fixes
