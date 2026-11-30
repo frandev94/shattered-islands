@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.16] - 2026-11-30
+
+### 🐛 Bug Fixes
+
+- *(engine)* Let the guard see re-assert observations and answer a place after the fight settles
+
 ## [0.2.15] - 2026-11-29
 
 ### 🐛 Bug Fixes
