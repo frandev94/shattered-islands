@@ -7,7 +7,7 @@
 //! cargo build --examples && cargo test --test e2e -- --ignored --test-threads=1
 //! ```
 //!
-//! Each case starts its own resident (`BORDERLESS_SHATTER_INSTANCE` suffix, temp `APPDATA` and
+//! Each case starts its own resident (`SHATTERED_ISLANDS_INSTANCE` suffix, temp `APPDATA` and
 //! `LOCALAPPDATA` under `target/e2e-tmp/`) and `examples/testwin` windows, measures them with
 //! Win32 directly and only touches what it created; the harness guard cleans up even on panic.
 //! Profiles are written for the fake process `e2e-fake.exe`, except the title-matched cases at the
@@ -19,19 +19,19 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
 
-use borderless_shatter::diagnose::Verdict;
-use borderless_shatter::ipc::pipe::Client;
-use borderless_shatter::ipc::{
+use common::*;
+use serde_json::{Value, json};
+use shattered_islands::diagnose::Verdict;
+use shattered_islands::ipc::pipe::Client;
+use shattered_islands::ipc::{
     ApplyResult, ErrorBody, ErrorCode, GetProfilesResult, ListWindowsResult, RestoreAllResult,
     SetProfilesResult, TimelineSource,
 };
-use borderless_shatter::islands::MonitorSel;
-use borderless_shatter::profiles::Warning;
-use borderless_shatter::state_store::StateStore;
-use borderless_shatter::win32::DpiAwareness;
-use borderless_shatter::window_state::Rect;
-use common::*;
-use serde_json::{Value, json};
+use shattered_islands::islands::MonitorSel;
+use shattered_islands::profiles::Warning;
+use shattered_islands::state_store::StateStore;
+use shattered_islands::win32::DpiAwareness;
+use shattered_islands::window_state::Rect;
 
 /// WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, written out
 /// independently of `window_state::STYLE_REMOVE`.
@@ -1692,10 +1692,7 @@ fn clip_left_by_a_dead_resident_is_released_at_startup() {
 
 // ------------------------------------------------------------------- ignore list
 
-fn list_testwins(
-    c: &mut Client,
-    include_ignored: bool,
-) -> Vec<borderless_shatter::ipc::WindowInfo> {
+fn list_testwins(c: &mut Client, include_ignored: bool) -> Vec<shattered_islands::ipc::WindowInfo> {
     let r: ListWindowsResult = call(
         c,
         "list_windows",

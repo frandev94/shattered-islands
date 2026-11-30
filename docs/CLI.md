@@ -4,7 +4,7 @@ Both are clients of the resident's named pipe. Back to the [README](../README.md
 
 ## MCP server
 
-`borderless-shatter mcp` serves the Model Context Protocol over stdio: one tool per pipe method (`list_windows`, `apply`, `place`, `restore`, `restore_all`, `list_islands`, `get_profiles`, `set_profiles`, `diagnose`). Results come back as `structuredContent`; a resident error comes back as a tool result with `isError: true` and `code: message`. If the resident is not running, the first tool call starts it, and `_meta` then reports `started_resident`.
+`shattered-islands mcp` serves the Model Context Protocol over stdio: one tool per pipe method (`list_windows`, `apply`, `place`, `restore`, `restore_all`, `list_islands`, `get_profiles`, `set_profiles`, `diagnose`). Results come back as `structuredContent`; a resident error comes back as a tool result with `isError: true` and `code: message`. If the resident is not running, the first tool call starts it, and `_meta` then reports `started_resident`.
 
 
 To register it in an MCP client, see the `mcp.json` example in the [README](../README.md#mcp-server).
@@ -12,7 +12,7 @@ To register it in an MCP client, see the `mcp.json` example in the [README](../R
 ## Command line
 
 ```
-borderless-shatter <subcommand> [options] [--pretty]
+shattered-islands <subcommand> [options] [--pretty]
 ```
 
 The subcommands talk to the resident program, which must be running; the CLI never starts it.
@@ -47,9 +47,9 @@ The release build is a Windows-subsystem program, so `cmd` and PowerShell do not
 
   ```powershell
   [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-  $out = borderless-shatter list-windows --only-managed | Out-String
-  borderless-shatter list-islands | ConvertFrom-Json
-  borderless-shatter profiles get | Out-File profiles-copy.json
+  $out = shattered-islands list-windows --only-managed | Out-String
+  shattered-islands list-islands | ConvertFrom-Json
+  shattered-islands profiles get | Out-File profiles-copy.json
   ```
 
-- In `cmd`, run it through `cmd /c`, which waits for it: `cmd /c borderless-shatter restore-all`. The exit code is then in `%ERRORLEVEL%`.
+- In `cmd`, run it through `cmd /c`, which waits for it: `cmd /c shattered-islands restore-all`. The exit code is then in `%ERRORLEVEL%`.

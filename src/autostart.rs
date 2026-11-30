@@ -18,7 +18,9 @@ use crate::win32::{Result, Win32Error};
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const BASE_NAME: &str = "Borderless Shatter";
+const BASE_NAME: &str = "Shattered Islands";
+/// Compat: Run value name before the rename; moved to [`BASE_NAME`] by [`migrate_legacy`].
+const LEGACY_BASE_NAME: &str = "Borderless Shatter";
 
 /// What the registry says about starting this exe at sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,11 +33,28 @@ pub enum Autostart {
     DisabledByWindows,
 }
 
-/// Run value name; an instance suffix keeps isolated instances off the real entry.
-fn value_name(suffix: Option<&str>) -> String {
+/// Run value name under `base`; an instance suffix keeps isolated instances off the real entry.
+fn value_name(base: &str, suffix: Option<&str>) -> String {
     match suffix {
-        Some(s) => format!("{BASE_NAME} ({s})"),
-        None => BASE_NAME.to_owned(),
+        Some(s) => format!("{base} ({s})"),
+        None => base.to_owned(),
+    }
+}
+
+/// What to do with the pre-rename Run value found at start.
+#[derive(Debug, PartialEq, Eq)]
+enum RunFix {
+    /// No old value: nothing to do.
+    Keep,
+    /// An old value exists: write the new one and drop the old.
+    MoveLegacy,
+}
+
+fn run_fix(legacy: Option<&str>) -> RunFix {
+    if legacy.is_some() {
+        RunFix::MoveLegacy
+    } else {
+        RunFix::Keep
     }
 }
 
@@ -99,7 +118,7 @@ fn classify(stored: Option<&str>, disabled: bool, exe: &Path) -> Autostart {
 fn current_name() -> String {
     // An invalid suffix already stopped every entry point; treating it as unset is unreachable.
     let suffix = crate::ipc::pipe::instance_suffix().ok().flatten();
-    value_name(suffix.as_deref())
+    value_name(BASE_NAME, suffix.as_deref())
 }
 
 fn call_err(call: &'static str, source: windows::core::Error) -> Win32Error {
@@ -219,19 +238,23 @@ fn delete_value(subkey: &str, name: &str) -> Result<()> {
     r.ok().map_err(|e| call_err("RegDeleteValueW", e))
 }
 
-fn write_string(subkey: &str, name: &str, data: &str) -> Result<()> {
+fn write_value(subkey: &str, name: &str, ty: REG_VALUE_TYPE, bytes: &[u8]) -> Result<()> {
     let Some(key) = open(subkey, true, KEY_SET_VALUE)? else {
         let missing = windows::core::Error::from(ERROR_FILE_NOT_FOUND.to_hresult());
         return Err(call_err("RegCreateKeyExW", missing));
     };
+    // SAFETY: `key` is open with KEY_SET_VALUE; `bytes` is the value's data of type `ty`.
+    let r = unsafe { RegSetValueExW(key.0, &HSTRING::from(name), None, ty, Some(bytes)) };
+    r.ok().map_err(|e| call_err("RegSetValueExW", e))
+}
+
+fn write_string(subkey: &str, name: &str, data: &str) -> Result<()> {
     let bytes: Vec<u8> = data
         .encode_utf16()
         .chain(std::iter::once(0))
         .flat_map(u16::to_le_bytes)
         .collect();
-    // SAFETY: `key` is open with KEY_SET_VALUE; `bytes` is a NUL-terminated UTF-16 string.
-    let r = unsafe { RegSetValueExW(key.0, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) };
-    r.ok().map_err(|e| call_err("RegSetValueExW", e))
+    write_value(subkey, name, REG_SZ, &bytes)
 }
 
 fn utf16_string(bytes: &[u8]) -> String {
@@ -276,27 +299,69 @@ pub fn disable() -> Result<()> {
     delete_value(APPROVED_KEY, &name)
 }
 
+/// Moves a pre-rename entry (`Borderless Shatter[ (<s>)]`) to the new name: the new Run value starts
+/// this exe, Task Manager's approval mark follows, then the old value and mark go. The user's
+/// start-at-sign-in choice survives the rename.
+pub fn migrate_legacy() -> Result<()> {
+    let suffix = crate::ipc::pipe::instance_suffix().ok().flatten();
+    let old = value_name(LEGACY_BASE_NAME, suffix.as_deref());
+    let new = value_name(BASE_NAME, suffix.as_deref());
+    let legacy = read_value(RUN_KEY, &old, ValueKind::Text)?.map(|b| utf16_string(&b));
+    if run_fix(legacy.as_deref()) == RunFix::Keep {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| call_err("current_exe", e.into()))?;
+    write_string(
+        RUN_KEY,
+        &new,
+        &command_line(&autostart_exe(&exe, Path::exists)),
+    )?;
+    if let Some(blob) = read_value(APPROVED_KEY, &old, ValueKind::Binary)? {
+        write_value(APPROVED_KEY, &new, REG_BINARY, &blob)?;
+    }
+    delete_value(RUN_KEY, &old)?;
+    delete_value(APPROVED_KEY, &old)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{REG_DWORD, REG_MULTI_SZ, REG_QWORD};
 
     fn exe() -> PathBuf {
-        PathBuf::from(r"C:\Games\Tools\borderless-shatter.exe")
+        PathBuf::from(r"C:\Games\Tools\shattered-islands.exe")
     }
 
     fn scoop_versioned() -> PathBuf {
-        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\0.2.16\borderless-shatter.exe")
+        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\0.2.16\shattered-islands.exe")
     }
 
     fn scoop_current_path() -> PathBuf {
-        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\current\borderless-shatter.exe")
+        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\current\shattered-islands.exe")
     }
 
     #[test]
     fn value_name_carries_the_instance_suffix() {
-        assert_eq!(value_name(None), "Borderless Shatter");
-        assert_eq!(value_name(Some("e2e-1")), "Borderless Shatter (e2e-1)");
+        assert_eq!(value_name(BASE_NAME, None), "Shattered Islands");
+        assert_eq!(
+            value_name(BASE_NAME, Some("e2e-1")),
+            "Shattered Islands (e2e-1)"
+        );
+        assert_eq!(value_name(LEGACY_BASE_NAME, None), "Borderless Shatter");
+        assert_eq!(
+            value_name(LEGACY_BASE_NAME, Some("e2e-1")),
+            "Borderless Shatter (e2e-1)"
+        );
+    }
+
+    #[test]
+    fn run_fix_moves_only_an_existing_legacy_value() {
+        assert_eq!(run_fix(None), RunFix::Keep);
+        assert_eq!(
+            run_fix(Some(r#""C:\old\borderless-shatter.exe""#)),
+            RunFix::MoveLegacy
+        );
+        assert_eq!(run_fix(Some("")), RunFix::MoveLegacy);
     }
 
     #[test]
@@ -323,7 +388,7 @@ mod tests {
 
     #[test]
     fn same_path_is_on_ignoring_case_and_padding() {
-        let stored = r#" "c:\games\TOOLS\Borderless-Shatter.exe" "#;
+        let stored = r#" "c:\games\TOOLS\Shattered-Islands.exe" "#;
         assert_eq!(classify(Some(stored), false, &exe()), Autostart::On);
     }
 
@@ -424,13 +489,13 @@ mod tests {
 
     #[test]
     fn another_scoop_app_or_an_old_version_is_another_copy() {
-        let other_app = r"C:\Users\u\scoop\apps\other\current\borderless-shatter.exe";
+        let other_app = r"C:\Users\u\scoop\apps\other\current\shattered-islands.exe";
         assert_eq!(
             classify(Some(other_app), false, &scoop_versioned()),
             Autostart::OnOtherPath(other_app.to_owned())
         );
         // `scoop update` stops using the old version folder and `scoop cleanup` deletes it: that entry starts an old build or nothing.
-        let old = r"C:\Users\u\scoop\apps\shattered-islands\0.2.15\borderless-shatter.exe";
+        let old = r"C:\Users\u\scoop\apps\shattered-islands\0.2.15\shattered-islands.exe";
         assert_eq!(
             classify(Some(old), false, &scoop_versioned()),
             Autostart::OnOtherPath(old.to_owned())

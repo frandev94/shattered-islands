@@ -27,11 +27,11 @@ cargo build --examples && cargo e2e        # end-to-end suite (alias in .cargo/c
 **The e2e suite and the `--ignored` `mcp` and `cli` tests open real windows and start real resident processes on
 your desktop.** Close your own games and dialogs first, run them with `--test-threads=1` (the `cargo e2e` alias
 does), and do not touch the keyboard or mouse while they run (the `clip_cursor` cases confine the mouse to a test window for a few seconds and free it again, also when they fail). Each case gets its own instance
-(`BORDERLESS_SHATTER_INSTANCE`), and its child processes get a temporary `APPDATA` and `LOCALAPPDATA` under
+(`SHATTERED_ISLANDS_INSTANCE`), and its child processes get a temporary `APPDATA` and `LOCALAPPDATA` under
 `target\e2e-tmp`. The `--ignored` `ipc::pipe` test opens no window, but it binds the real pipe name, so close any
 running resident before it. The tiers and what each needs are listed in `AGENTS.md`, "Testing & QA".
 
-Build notes: the release executable is `target\release\borderless-shatter.exe`, about 18 MB because of the GUI. A clean release build takes about 5 min and a debug build about 1.5 min (GPUI). Use the release build for everyday work: it is a Windows-subsystem program. The debug build is a console program and opens a console window.
+Build notes: the release executable is `target\release\shattered-islands.exe`, about 18 MB because of the GUI. A clean release build takes about 5 min and a debug build about 1.5 min (GPUI). Use the release build for everyday work: it is a Windows-subsystem program. The debug build is a console program and opens a console window.
 
 Before a PR: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and
 `cargo deny check licenses` must pass; these are the checks CI runs (`.github/workflows/test.yml`). That workflow
@@ -82,12 +82,12 @@ Checklist:
 
 - Before the first run, quit the resident from the tray menu, close any game or app dialog that could take focus,
   and do not touch the keyboard or mouse until the run finishes.
-- Before the first run, record the `borderless-shatter.exe` PIDs (`tasklist /FI "IMAGENAME eq borderless-shatter.exe"`)
-  and the state of `%APPDATA%\BorderlessShatter`: absent, or the SHA-256 of each file
-  (`Get-ChildItem "$env:APPDATA\BorderlessShatter" -File | Get-FileHash`).
+- Before the first run, record the `shattered-islands.exe` PIDs (`tasklist /FI "IMAGENAME eq shattered-islands.exe"`)
+  and the state of `%APPDATA%\ShatteredIslands`: absent, or the SHA-256 of each file
+  (`Get-ChildItem "$env:APPDATA\ShatteredIslands" -File | Get-FileHash`).
 - After each run, check that `tasklist /FI "IMAGENAME eq testwin.exe"` finds no process, the
-  `borderless-shatter.exe` PIDs are the recorded ones, `target\e2e-tmp` is empty or absent, and
-  `%APPDATA%\BorderlessShatter` is still absent or its hashes are unchanged.
+  `shattered-islands.exe` PIDs are the recorded ones, `target\e2e-tmp` is empty or absent, and
+  `%APPDATA%\ShatteredIslands` is still absent or its hashes are unchanged.
 
 ## Test program (`testwin`)
 
@@ -145,7 +145,7 @@ The old `--mode` names (`normal`, `fixed`, `revert-style`, `force-size`, `warsca
 
 - One issue = one branch = one worktree. Branch `<type>/<n>-<name>` (`type` is a Conventional Commits type,
   `n` the issue number), created from `main` in a worktree outside the checkout:
-  `git worktree add ../borderless-shatter-worktrees/<n>-<name> -b <type>/<n>-<name> main`.
+  `git worktree add ../shattered-islands-worktrees/<n>-<name> -b <type>/<n>-<name> main`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `feat(gui): ...`,
   `fix(engine): ...`, `docs: ...`. Put `!` after the type (or a `BREAKING CHANGE:` footer) on a breaking
   change; while the version is 0.x that bumps the minor, anything else bumps the patch.
@@ -159,7 +159,7 @@ The old `--mode` names (`normal`, `fixed`, `revert-style`, `force-size`, `warsca
 Releases are automatic. A push to `main` that touches `src/**`, `locales/**`, `Cargo.toml` or `Cargo.lock`
 runs `.github/workflows/release.yml`: tests, then a build that picks the next version from the Conventional
 Commits (`git-cliff`, `cliff.toml`), updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, builds
-`borderless-shatter.exe --release --locked`, and a publish job that commits `chore(release): vX.Y.Z`, tags it
+`shattered-islands.exe --release --locked`, and a publish job that commits `chore(release): vX.Y.Z`, tags it
 and creates the GitHub release with the exe and its `.sha256`. The same release commit updates the Scoop manifest
 `scoop/shattered-islands.json` (`version`, the download URL and the `hash` taken from that `.sha256`), so a Scoop
 install always matches a published release; the `scoop/` path does not start a release by itself.
@@ -178,21 +178,21 @@ Use this for a forced version level, or to release docs-only changes.
 2. Next version: `git cliff --bumped-version`, or the level wanted from the latest tag. Never below the
    `version` already in `Cargo.toml`. On 0.x, a `feat` bumps only the patch in git-cliff's proposal, so set
    the level explicitly when a higher one is needed.
-3. Set `version` in `Cargo.toml`, then `cargo update -p borderless-shatter` (refreshes only the package's
+3. Set `version` in `Cargo.toml`, then `cargo update -p shattered-islands` (refreshes only the package's
    `Cargo.lock` entry).
 4. `git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md` (never `-o`: it would drop the hand-written
    entries below the header). If `git-cliff` is missing, install it with `scoop install git-cliff`.
 5. Review the new CHANGELOG section and the version.
 6. `git add Cargo.toml Cargo.lock CHANGELOG.md`, commit `chore(release): vX.Y.Z` (the workflow skips that
-   message), then `git tag -a vX.Y.Z -m "borderless-shatter vX.Y.Z"`. Commit with the identity configured in
+   message), then `git tag -a vX.Y.Z -m "shattered-islands vX.Y.Z"`. Commit with the identity configured in
    the checkout.
-7. `cargo build --release --locked`, then the `.sha256` (`sha256sum --text borderless-shatter.exe > borderless-shatter.exe.sha256`
+7. `cargo build --release --locked`, then the `.sha256` (`sha256sum --text shattered-islands.exe > shattered-islands.exe.sha256`
    run inside `target/release`; `--text` keeps Windows from writing `*` before the name), before
    pushing, so a broken build leaves no tag. Push in one atomic push: `git push --atomic origin main vX.Y.Z`.
-   Then `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(git cliff --latest --strip all) target/release/borderless-shatter.exe target/release/borderless-shatter.exe.sha256`.
+   Then `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(git cliff --latest --strip all) target/release/shattered-islands.exe target/release/shattered-islands.exe.sha256`.
 8. The manifest needs the hash from step 7, so update it after the release exists: apply the `jq` filter of the
    "Commit and tag" step in `.github/workflows/release.yml` to `scoop/shattered-islands.json` (version `X.Y.Z`,
-   hash from `target/release/borderless-shatter.exe.sha256`), commit it as `chore(release): scoop manifest vX.Y.Z`
+   hash from `target/release/shattered-islands.exe.sha256`), commit it as `chore(release): scoop manifest vX.Y.Z`
    and push. A commit that touches only `scoop/` does not start a release.
 
 Never move or delete a pushed tag; a wrong release gets a new release.
@@ -206,9 +206,9 @@ Never move or delete a pushed tag; a wrong release gets a new release.
   `::error`, and every later `publish` job fails before pushing until the release exists. Create the release
   from the failed run's artifact, which holds the exe built from exactly the tagged tree:
   `gh run download <run-id> -n release -D rel`, then
-  `gh release create vX.Y.Z --title vX.Y.Z --notes-file rel/notes.md rel/borderless-shatter.exe rel/borderless-shatter.exe.sha256`.
+  `gh release create vX.Y.Z --title vX.Y.Z --notes-file rel/notes.md rel/shattered-islands.exe rel/shattered-islands.exe.sha256`.
   If the artifact has expired, build from the tag instead: `cargo build --release --locked` on a checkout of
-  `vX.Y.Z`, run `sha256sum --text borderless-shatter.exe > borderless-shatter.exe.sha256` inside `target/release`, and attach those files. Then re-run the blocked
+  `vX.Y.Z`, run `sha256sum --text shattered-islands.exe > shattered-islands.exe.sha256` inside `target/release`, and attach those files. Then re-run the blocked
   `publish` job, or let the next push release.
   Until the release exists the manifest on `main` already names it, so `scoop install` fails on the download.
 

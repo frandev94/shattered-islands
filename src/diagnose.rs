@@ -290,7 +290,7 @@ fn recommend(
                 "style_reverted",
                 format!(
                     "{process} restores the window frame after it is removed. Check that its \
-                     settings do not force framed windowed mode; Borderless Shatter re-asserts \
+                     settings do not force framed windowed mode; Shattered Islands re-asserts \
                      the style up to {n} times per cycle and stops insisting if the game fights \
                      back."
                 ),

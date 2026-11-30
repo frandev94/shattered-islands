@@ -5,7 +5,7 @@
 //! (`schemars`), so the pipe protocol and the MCP schemas cannot diverge.
 //!
 //! ```
-//! use borderless_shatter::ipc::{decode_request, encode, ErrorCode, Id, Response};
+//! use shattered_islands::ipc::{decode_request, encode, ErrorCode, Id, Response};
 //!
 //! let req = decode_request(r#"{"id":1,"method":"hello"}"#).unwrap();
 //! assert_eq!(req.id, Id::Num(1));
@@ -76,16 +76,16 @@ pub enum IpcError {
     #[error("the line exceeds the maximum of {MAX_LINE} bytes")]
     /// A line exceeds [`MAX_LINE`].
     LineTooLong,
-    #[error("could not connect to Borderless Shatter: {0}")]
+    #[error("could not connect to Shattered Islands: {0}")]
     /// The engine pipe could not be opened.
     Connect(String),
-    #[error("Borderless Shatter is not running")]
+    #[error("Shattered Islands is not running")]
     /// The engine pipe does not exist: no resident is running.
     NotRunning,
     #[error("the pipe server (pid {0}) does not run as the current user; connection refused")]
     /// The pipe is owned by a process of another user (a squatting server).
     ForeignServer(u32),
-    #[error("Borderless Shatter did not answer in time")]
+    #[error("Shattered Islands did not answer in time")]
     /// No reply arrived within the client's read deadline.
     Timeout,
     #[error("the pipe closed without a reply")]
@@ -103,7 +103,7 @@ pub enum IpcError {
     /// The reply violates the protocol (wrong id, wrong shape, ...).
     Protocol(String),
     #[error(transparent)]
-    /// `BORDERLESS_SHATTER_INSTANCE` is set but invalid; no pipe name is derived from it.
+    /// `SHATTERED_ISLANDS_INSTANCE` is set but invalid; no pipe name is derived from it.
     InvalidInstance(#[from] pipe::InvalidInstance),
 }
 

@@ -4,7 +4,7 @@
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, LPARAM, LRESULT, RECT,
-    SetLastError, WIN32_ERROR, WPARAM,
+    SetLastError, WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -13,8 +13,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateMutexW, OpenMutexW, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
+    SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -559,7 +560,7 @@ pub fn top_level_windows() -> Result<Vec<HWND>> {
 
 /// Registers the message-only window class and creates the window on the calling thread.
 pub fn create_message_window(proc: WndProc) -> Result<HWND> {
-    let class = w!("BorderlessShatter.MessageWindow");
+    let class = w!("ShatteredIslands.MessageWindow");
     // SAFETY: no preconditions; null name = the current executable.
     let module = unsafe { GetModuleHandleW(None) }.map_err(|e| call_err("GetModuleHandleW", e))?;
     let instance = HINSTANCE(module.0);
@@ -631,13 +632,10 @@ pub fn kill_timer(h: HWND, id: usize) {
 /// [`crate::ipc::pipe::instance_suffix`]). `Ok(None)` means another instance already holds it;
 /// otherwise keep the returned guard alive for the whole process.
 pub fn acquire_single_instance(suffix: Option<&str>) -> Result<Option<OwnedHandle>> {
-    let name: Vec<u16> = match suffix {
-        Some(s) => format!("Local\\BorderlessShatter.SingleInstance.{s}"),
-        None => "Local\\BorderlessShatter.SingleInstance".to_owned(),
-    }
-    .encode_utf16()
-    .chain([0])
-    .collect();
+    let name: Vec<u16> = single_instance_name("ShatteredIslands", suffix)
+        .encode_utf16()
+        .chain([0])
+        .collect();
     // SAFETY: `name` is NUL-terminated and outlives the call; default security attributes.
     let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(name.as_ptr())) }
         .map_err(|e| call_err("CreateMutexW", e))?;
@@ -645,4 +643,196 @@ pub fn acquire_single_instance(suffix: Option<&str>) -> Result<Option<OwnedHandl
     // SAFETY: read straight after CreateMutexW, before any other call can overwrite it.
     let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     Ok((!exists).then_some(guard))
+}
+
+/// `Local\<base>.SingleInstance[.<suffix>]`, the resident's mutex name. `base` is the product id.
+fn single_instance_name(base: &str, suffix: Option<&str>) -> String {
+    match suffix {
+        Some(s) => format!("Local\\{base}.SingleInstance.{s}"),
+        None => format!("Local\\{base}.SingleInstance"),
+    }
+}
+
+/// Whether `OpenMutexW` failing with `code` still means the mutex exists: only not-found means
+/// absent; access denied (an elevated holder) and anything else means it is there.
+fn exists_from_open_error(code: windows::core::HRESULT) -> bool {
+    code != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
+}
+
+/// Whether the named mutex exists (held by any process). Opens it without creating it.
+pub fn mutex_exists(name: &str) -> bool {
+    // SAFETY: the wide-string name is NUL-terminated by HSTRING and outlives the call.
+    match unsafe {
+        OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            &windows::core::HSTRING::from(name),
+        )
+    } {
+        Ok(h) => {
+            drop(OwnedHandle(h));
+            true
+        }
+        Err(e) => exists_from_open_error(e.code()),
+    }
+}
+
+/// Whether a pre-rename resident of instance `suffix` is running (it holds its single-instance mutex).
+pub fn legacy_instance_running(suffix: Option<&str>) -> bool {
+    mutex_exists(&single_instance_name(crate::LEGACY_ID, suffix))
+}
+
+/// Runs `f` while holding the named mutex, waiting up to `timeout_ms` for it. `Ok(None)` = it stayed
+/// held by another process (`f` did not run). A mutex abandoned by a crashed holder is taken over.
+pub fn with_named_mutex<T>(
+    name: &str,
+    timeout_ms: u32,
+    f: impl FnOnce() -> T,
+) -> Result<Option<T>> {
+    // SAFETY: the wide-string name is NUL-terminated by HSTRING and outlives the call.
+    let mutex = unsafe { CreateMutexW(None, false, &windows::core::HSTRING::from(name)) }
+        .map_err(|e| call_err("CreateMutexW", e))?;
+    let guard = OwnedHandle(mutex);
+    // SAFETY: `guard` holds a valid mutex handle for the whole call.
+    let waited = unsafe { WaitForSingleObject(guard.0, timeout_ms) };
+    match waited {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            let out = f();
+            // SAFETY: this thread owns the mutex after the successful wait above.
+            let _ = unsafe { ReleaseMutex(guard.0) };
+            Ok(Some(out))
+        }
+        WAIT_TIMEOUT => Ok(None),
+        WAIT_FAILED => Err(call_err(
+            "WaitForSingleObject",
+            windows::core::Error::from_thread(),
+        )),
+        // Unreachable: only a single, non-APC wait on a mutex was requested.
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_not_found_open_error_means_the_mutex_is_absent() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+        assert!(!exists_from_open_error(ERROR_FILE_NOT_FOUND.to_hresult()));
+        // An elevated resident's mutex cannot be opened by a normal process, but it exists.
+        assert!(exists_from_open_error(ERROR_ACCESS_DENIED.to_hresult()));
+    }
+
+    #[test]
+    fn single_instance_name_for_both_ids_and_suffixes() {
+        assert_eq!(
+            single_instance_name("ShatteredIslands", None),
+            r"Local\ShatteredIslands.SingleInstance"
+        );
+        assert_eq!(
+            single_instance_name("ShatteredIslands", Some("e2e-1")),
+            r"Local\ShatteredIslands.SingleInstance.e2e-1"
+        );
+        assert_eq!(
+            single_instance_name(crate::LEGACY_ID, None),
+            r"Local\BorderlessShatter.SingleInstance"
+        );
+        assert_eq!(
+            single_instance_name(crate::LEGACY_ID, Some("e2e-1")),
+            r"Local\BorderlessShatter.SingleInstance.e2e-1"
+        );
+    }
+
+    #[test]
+    fn named_mutex_exists_only_while_held_and_runs_the_closure() {
+        let name = format!("Local\\si-test-mutex-{}", std::process::id());
+        assert!(!mutex_exists(&name));
+        let ran = with_named_mutex(&name, 1000, || {
+            assert!(mutex_exists(&name));
+            7
+        });
+        assert_eq!(ran.unwrap(), Some(7));
+        assert!(!mutex_exists(&name), "the handle is closed afterwards");
+    }
+
+    #[test]
+    fn named_mutex_held_by_another_thread_times_out() {
+        let name = format!("Local\\si-test-mutex-held-{}", std::process::id());
+        let (held, release) = (
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+        );
+        let t = {
+            let (name, held, release) = (name.clone(), held.clone(), release.clone());
+            std::thread::spawn(move || {
+                with_named_mutex(&name, 1000, || {
+                    held.wait();
+                    release.wait();
+                })
+                .unwrap()
+            })
+        };
+        held.wait();
+        assert_eq!(with_named_mutex(&name, 50, || ()).unwrap(), None);
+        release.wait();
+        assert_eq!(t.join().unwrap(), Some(()));
+    }
+
+    /// A mutex name unique to this process and call.
+    fn unique_mutex(tag: &str) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("Local\\si-test-{tag}-{}-{nanos}", std::process::id())
+    }
+
+    #[test]
+    fn named_mutex_abandoned_by_a_dead_owner_is_taken_over() {
+        let name = unique_mutex("abandoned");
+        let owner = name.clone();
+        // The owner thread takes the mutex and exits without releasing; its raw handle is never
+        // closed, so the mutex object lives on, abandoned.
+        std::thread::spawn(move || {
+            // SAFETY: the name is NUL-terminated by HSTRING and outlives the calls.
+            unsafe {
+                let m = CreateMutexW(None, false, &windows::core::HSTRING::from(owner.as_str()))
+                    .expect("create");
+                assert_eq!(WaitForSingleObject(m, 1000), WAIT_OBJECT_0);
+            }
+        })
+        .join()
+        .expect("owner thread");
+
+        assert_eq!(with_named_mutex(&name, 1000, || 9).unwrap(), Some(9));
+    }
+
+    #[test]
+    fn named_mutex_is_released_when_the_closure_returns() {
+        let name = unique_mutex("released");
+        // Keeps the mutex object alive after `with_named_mutex` closes its own handle, so only an
+        // explicit release can free it.
+        // SAFETY: the name is NUL-terminated by HSTRING and outlives the call.
+        let _keeper = OwnedHandle(
+            unsafe { CreateMutexW(None, false, &windows::core::HSTRING::from(name.as_str())) }
+                .expect("create"),
+        );
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (stay_tx, stay_rx) = std::sync::mpsc::channel::<()>();
+        let t = {
+            let name = name.clone();
+            std::thread::spawn(move || {
+                with_named_mutex(&name, 1000, || ()).unwrap();
+                done_tx.send(()).unwrap();
+                // Stays alive: a dead owner would abandon the mutex and hide a missing release.
+                let _ = stay_rx.recv();
+            })
+        };
+        done_rx.recv().unwrap();
+
+        assert_eq!(with_named_mutex(&name, 0, || 1).unwrap(), Some(1));
+
+        stay_tx.send(()).unwrap();
+        t.join().unwrap();
+    }
 }

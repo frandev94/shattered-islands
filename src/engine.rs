@@ -137,7 +137,7 @@ fn w32(e: &Win32Error, pid: u32) -> ErrorBody {
     {
         return err(
             ErrorCode::AccessDenied,
-            "access denied: the window belongs to an elevated process and Borderless Shatter is not elevated",
+            "access denied: the window belongs to an elevated process and Shattered Islands is not elevated",
         )
         .with_data(json!({ "elevated": true }));
     }

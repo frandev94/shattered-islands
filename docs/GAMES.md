@@ -1,6 +1,6 @@
 # Game compatibility
 
-Record of which games and applications have been tested with Borderless Shatter and how each one behaved. Results are grouped by engine, because the engine decides most of how a game reacts; the use cases section groups them by the situation you want to solve.
+Record of which games and applications have been tested with Shattered Islands and how each one behaved. Results are grouped by engine, because the engine decides most of how a game reacts; the use cases section groups them by the situation you want to solve.
 
 ## How to read this page
 
@@ -16,9 +16,9 @@ What is measured in each test:
 - **style**: window style (`GWL_STYLE`).
 - **ex-style**: extended style (`GWL_EXSTYLE`).
 - **rect**: window rectangle.
-- **restore**: whether, when closing Borderless Shatter (`WM_QUIT`), the three values above return exactly to the original.
+- **restore**: whether, when closing Shattered Islands (`WM_QUIT`), the three values above return exactly to the original.
 
-> **Note on pixels.** The monitor is a single one, **5120x1440 physical**, at 125% (120 DPI). The first tests were done with non-DPI-aware scripts and Windows virtualized the readings: 4096x1152 was the virtualized view (÷1.25). Values marked **(virt.)** come from that virtualized space; for the physical value, multiply by 1.25. The relative results ("rect == `rcMonitor`", styles) are still valid. Borderless Shatter is PerMonitorV2 and works in physical pixels.
+> **Note on pixels.** The monitor is a single one, **5120x1440 physical**, at 125% (120 DPI). The first tests were done with non-DPI-aware scripts and Windows virtualized the readings: 4096x1152 was the virtualized view (÷1.25). Values marked **(virt.)** come from that virtualized space; for the physical value, multiply by 1.25. The relative results ("rect == `rcMonitor`", styles) are still valid. Shattered Islands is PerMonitorV2 and works in physical pixels.
 
 ## Summary
 
@@ -80,7 +80,7 @@ Process `Warhammer3.exe`, in windowed mode, not elevated. **DPI:** unaware (awar
 
 This is consistent with the immutable size observed.
 
-**What could be tested (untested):** with the game closed and a copy of the file kept, `fix_res false`, `fix_window_pos false`, and, for a physical 2560x1440 half, `x_res 2048`, `y_res 1152` (virtual pixels, because the game is DPI-unaware: 2048 × 1.25 = 2560). Borderless Shatter only recommends these settings; it does not write to game files.
+**What could be tested (untested):** with the game closed and a copy of the file kept, `fix_res false`, `fix_window_pos false`, and, for a physical 2560x1440 half, `x_res 2048`, `y_res 1152` (virtual pixels, because the game is DPI-unaware: 2048 × 1.25 = 2560). Shattered Islands only recommends these settings; it does not write to game files.
 
 **Reproduction:** `testwin --preset warscape` imitates this behavior (see [Test program](#test-program-testwin)).
 
@@ -149,7 +149,7 @@ Launched with `-popupwindow -screen-width 2048 -screen-height 1152`:
 - style `0x94000000` (`WS_POPUP`, no frame bits), ex-style `0`, physical client 1280x720: the size arguments were ignored.
 - Registry: `Screenmanager Resolution Width_h182942802` / `Height_h2627697771` = 1280 / 720 (before, 1600 / 900 were read without the `_h` names).
 - Manual `SetWindowPos` to `[2560,0,5120,1440]`: Unity reverts it in under 20 ms to 1280x720 at `[3677,0,4957,720]`. At `[0,0,2560,1440]`: `[2397,0,3677,720]`.
-- **Limitation of the v0.1 app:** Borderless Shatter did not touch this window, because the v0.1 guard (`has_targetable_style`) required frame bits and `capture()` returned `Ok(false)`. From v0.2 the guard decides by the target rect, so a window that already has no frame is managed (`testwin --preset unity-popup` reproduces it).
+- **Limitation of the v0.1 app:** Shattered Islands did not touch this window, because the v0.1 guard (`has_targetable_style`) required frame bits and `capture()` returned `Ok(false)`. From v0.2 the guard decides by the target rect, so a window that already has no frame is managed (`testwin --preset unity-popup` reproduces it).
 
 ## Use cases
 
@@ -222,6 +222,6 @@ Copy this template into the engine's section (add a new `###` section if the eng
 - **Before / after:** style `0x…`, ex-style `0x…`, rect `[l,t,r,b]`, immediate and with delay
 - **Does the game revert it?** <which value, how many ms later>
 - **Restore:** <exact after `WM_QUIT` or not>
-- **Borderless Shatter version or commit, date**
+- **Shattered Islands version or commit, date**
 - **Use cases it shows:** <links to the use cases above>
 ```

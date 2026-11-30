@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use borderless_shatter::i18n::{LOCALES, placeholders};
-use borderless_shatter::ipc::ErrorCode;
 use serde_json::Value;
+use shattered_islands::i18n::{LOCALES, placeholders};
+use shattered_islands::ipc::ErrorCode;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -203,7 +203,7 @@ fn every_error_code_has_a_sentence() {
 #[test]
 fn every_preset_has_a_name() {
     let cats = catalogs();
-    for layout in borderless_shatter::islands::presets() {
+    for layout in shattered_islands::islands::presets() {
         let key = format!("common.preset.{}", layout.id);
         for (code, keys) in &cats {
             assert!(keys.contains_key(&key), "{code}: {key}");

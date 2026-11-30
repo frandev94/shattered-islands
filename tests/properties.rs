@@ -7,22 +7,6 @@
 //! f64 values that travel through JSON text are drawn from a dyadic grid (`k / 1024`): serde_json
 //! without `float_roundtrip` does not promise exact round trips for arbitrary f64.
 
-use borderless_shatter::guard::{Action, Guard, GuardConfig, Observation};
-use borderless_shatter::ipc::{
-    self, ApplyParams, DiagnoseParams, ErrorCode, Id, IpcError, ListWindowsParams, PlaceParams,
-    Request, RestoreParams, SetProfilesParams, WindowRef,
-};
-use borderless_shatter::islands::{
-    self, Island, IslandRect, Layout, MonitorInfo, MonitorSel, Size, Unit, center_in,
-    island_rect_on,
-};
-use borderless_shatter::profiles::{
-    self, IgnoreEntry, IgnoreKey, MonitorChoice, Profile, ProfileError, ProfileFile, ProfileKey,
-    SUPPORTED_VERSION,
-};
-use borderless_shatter::window_state::{
-    EXSTYLE_REMOVE, Offsets, Rect, STYLE_REMOVE, borderless_styles, target_rect,
-};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -30,6 +14,22 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use shattered_islands::guard::{Action, Guard, GuardConfig, Observation};
+use shattered_islands::ipc::{
+    self, ApplyParams, DiagnoseParams, ErrorCode, Id, IpcError, ListWindowsParams, PlaceParams,
+    Request, RestoreParams, SetProfilesParams, WindowRef,
+};
+use shattered_islands::islands::{
+    self, Island, IslandRect, Layout, MonitorInfo, MonitorSel, Size, Unit, center_in,
+    island_rect_on,
+};
+use shattered_islands::profiles::{
+    self, IgnoreEntry, IgnoreKey, MonitorChoice, Profile, ProfileError, ProfileFile, ProfileKey,
+    SUPPORTED_VERSION,
+};
+use shattered_islands::window_state::{
+    EXSTYLE_REMOVE, Offsets, Rect, STYLE_REMOVE, borderless_styles, target_rect,
+};
 
 fn cfg() -> ProptestConfig {
     ProptestConfig {
@@ -1688,4 +1688,42 @@ fn encode_limit_is_exact() {
         ipc::encode(&resp(ipc::MAX_LINE - overhead + 1)),
         Err(IpcError::LineTooLong)
     ));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..cfg() })]
+
+    /// Whatever the old folder holds, a copy leaves it untouched and reproduces every file.
+    #[test]
+    fn legacy_data_keeps_old_and_reproduces_every_file(
+        files in proptest::collection::btree_map(
+            "([a-z]{1,6}/)?[a-z]{1,6}\\.bin",
+            vec(any::<u8>(), 0..64),
+            0..6,
+        )
+    ) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "si-prop-migrate-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        for (name, bytes) in &files {
+            let path = old.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        prop_assert_eq!(
+            shattered_islands::migrate::legacy_data(&old, &new).unwrap(),
+            shattered_islands::migrate::Outcome::Copied
+        );
+        for (name, bytes) in &files {
+            prop_assert_eq!(&std::fs::read(old.join(name)).unwrap(), bytes);
+            prop_assert_eq!(&std::fs::read(new.join(name)).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

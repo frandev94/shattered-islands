@@ -1,4 +1,4 @@
-//! `borderless-shatter gui`: separate GPUI process; talks to the resident engine ONLY through
+//! `shattered-islands gui`: separate GPUI process; talks to the resident engine ONLY through
 //! the named-pipe IPC (`ipc::pipe::Client`). It never touches windows directly.
 //!
 //! Stack: the single dependency `gpui-kit` =0.11.0 (Apache-2.0) = `gpui-pre` 0.3.14 (gpui
@@ -65,9 +65,9 @@
 //! keeps an error to show later stores a [`ViewError`] (the body or the failure) and phrases it
 //! at render, never a translated string.
 //!
-//! **Single instance**: [`run`] holds the named mutex `Local\BorderlessShatter.Gui` (suffix
-//! `.<s>` when `BORDERLESS_SHATTER_INSTANCE=<s>`); a second `gui` raises the first window
-//! (found by class + title "Borderless Shatter" / `Borderless Shatter (<s>)`) and exits.
+//! **Single instance**: [`run`] holds the named mutex `Local\ShatteredIslands.Gui` (suffix
+//! `.<s>` when `SHATTERED_ISLANDS_INSTANCE=<s>`); a second `gui` raises the first window
+//! (found by class + title "Shattered Islands" / `Shattered Islands (<s>)`) and exits.
 
 mod diagnose_view;
 pub mod editor_model;
@@ -115,13 +115,13 @@ use theme::{
 };
 use windows_view::Msg;
 
-const TITLE: &str = "Borderless Shatter";
+const TITLE: &str = "Shattered Islands";
 
 /// Named-mutex name of the single-instance guard; `suffix` isolates test instances.
 fn mutex_name(suffix: Option<&str>) -> String {
     match suffix {
-        Some(s) => format!("Local\\BorderlessShatter.Gui.{s}"),
-        None => "Local\\BorderlessShatter.Gui".to_owned(),
+        Some(s) => format!("Local\\ShatteredIslands.Gui.{s}"),
+        None => "Local\\ShatteredIslands.Gui".to_owned(),
     }
 }
 
@@ -143,9 +143,19 @@ pub enum Load<T> {
 
 /// A client already past the `hello` check: a mismatched resident never receives a request.
 pub(crate) fn connect_checked() -> Result<Client, Failure> {
-    let mut c = Client::connect(Duration::from_millis(500)).map_err(|_| Failure::Down)?;
+    let mut c = Client::connect(Duration::from_millis(500))
+        .map_err(|e| down_failure(&e, crate::ipc::pipe::legacy_pipe_present))?;
     handshake(&mut c)?;
     Ok(c)
+}
+
+/// No resident answered: say so, or say that an older version owns the pipe instead.
+fn down_failure(e: &IpcError, legacy_present: impl FnOnce() -> bool) -> Failure {
+    if matches!(e, IpcError::NotRunning) && legacy_present() {
+        Failure::OldVersion
+    } else {
+        Failure::Down
+    }
 }
 
 /// Run `f` with a connected IPC client on a background thread (never the UI thread).
@@ -259,6 +269,8 @@ pub enum Failure {
     Engine(ErrorCode),
     /// The resident answers `hello` with another protocol revision; nothing was sent to it.
     Protocol(u32),
+    /// A pre-rename resident owns the pipe instead; quit it first.
+    OldVersion,
 }
 
 /// Plain sentence plus the small stable `code`; never raw OS or transport text.
@@ -275,6 +287,10 @@ pub fn failure_text(f: &Failure) -> (String, String) {
         Failure::Protocol(n) => (
             i18n::tf("common.error.protocol_mismatch", &[("protocol", n)]),
             "protocol_mismatch".to_owned(),
+        ),
+        Failure::OldVersion => (
+            i18n::t("gui.error.old_version_running").into_owned(),
+            "old_version_running".to_owned(),
         ),
         Failure::Engine(c) => (i18n::error_sentence(*c).into_owned(), code_str(*c)),
     }
@@ -784,6 +800,12 @@ impl App {
 
     /// "Start": launch the resident and wait up to 5 s for it to answer.
     fn start_resident(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A resident started beside an older version would exit at once: refuse instead.
+        if crate::ipc::pipe::legacy_pipe_present() {
+            self.start_failed = true;
+            cx.notify();
+            return;
+        }
         self.start_failed = spawn_detached(&[]).is_err();
         self.starting = !self.start_failed;
         cx.notify();
@@ -1090,7 +1112,7 @@ pub fn run() -> Result<()> {
                 app
             });
             if let Err(e) = opened {
-                eprintln!("borderless-shatter: could not open the panel window: {e:#}");
+                eprintln!("shattered-islands: could not open the panel window: {e:#}");
                 cx.quit();
                 return;
             }
@@ -1128,6 +1150,27 @@ mod tests {
     }
 
     #[test]
+    fn an_older_version_has_its_own_failure_sentence_and_code() {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (s, code) = failure_text(&Failure::OldVersion);
+        assert_eq!(code, "old_version_running");
+        assert_eq!(
+            s,
+            "An older version (Borderless Shatter) is running. Quit it from its tray icon, then press Start."
+        );
+        assert_ne!(failure_text(&Failure::Down).0, s);
+    }
+
+    #[test]
+    fn down_failure_names_an_older_version_only_when_the_new_pipe_is_missing() {
+        let not_running = IpcError::NotRunning;
+        assert_eq!(down_failure(&not_running, || true), Failure::OldVersion);
+        assert_eq!(down_failure(&not_running, || false), Failure::Down);
+        let other = IpcError::Closed;
+        assert_eq!(down_failure(&other, || panic!("not asked")), Failure::Down);
+    }
+
+    #[test]
     fn probe_tells_a_mismatch_from_up_and_down() {
         let other = crate::ipc::PROTOCOL + 1;
         assert_eq!(probe_of(hello(crate::ipc::PROTOCOL)), Probe::Up);
@@ -1149,7 +1192,7 @@ mod tests {
         assert_ne!(st.dot(), Status::Down.dot());
         assert_eq!(
             st.label(),
-            "Borderless Shatter is running a different version (protocol 9); restart it"
+            "Shattered Islands is running a different version (protocol 9); restart it"
         );
         // Starting or a failed start still wins over a stale mismatch.
         assert_eq!(Status::of(None, true, false, Some(9)), Status::Starting);
@@ -1171,17 +1214,17 @@ mod tests {
 
     #[test]
     fn unset_instance_keeps_the_original_names() {
-        assert_eq!(mutex_name(None), "Local\\BorderlessShatter.Gui");
-        assert_eq!(window_title(None), "Borderless Shatter");
+        assert_eq!(mutex_name(None), "Local\\ShatteredIslands.Gui");
+        assert_eq!(window_title(None), "Shattered Islands");
     }
 
     #[test]
     fn instance_suffix_isolates_mutex_and_title() {
         assert_eq!(
             mutex_name(Some("gui-a")),
-            "Local\\BorderlessShatter.Gui.gui-a"
+            "Local\\ShatteredIslands.Gui.gui-a"
         );
-        assert_eq!(window_title(Some("gui-a")), "Borderless Shatter (gui-a)");
+        assert_eq!(window_title(Some("gui-a")), "Shattered Islands (gui-a)");
         assert_ne!(mutex_name(Some("gui-a")), mutex_name(Some("gui-b")));
     }
 

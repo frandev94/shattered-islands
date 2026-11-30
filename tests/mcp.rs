@@ -1,4 +1,4 @@
-//! Process-level tests of `borderless-shatter mcp` over stdio. Run the `#[ignore]` ones with
+//! Process-level tests of `shattered-islands mcp` over stdio. Run the `#[ignore]` ones with
 //! `--ignored --test-threads=1` after `cargo build --examples`.
 
 mod common;
@@ -38,7 +38,7 @@ impl Mcp {
     fn spawn(h: &Harness) -> Self {
         let mut child = h
             .command(&["mcp"])
-            .env("BORDERLESS_SHATTER_LANG", "en")
+            .env("SHATTERED_ISLANDS_LANG", "en")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -93,7 +93,7 @@ impl Mcp {
             json!({"protocolVersion": "2025-06-18", "capabilities": {},
                    "clientInfo": {"name": "e2e", "version": "0"}}),
         );
-        assert_eq!(r["result"]["serverInfo"]["name"], "borderless-shatter");
+        assert_eq!(r["result"]["serverInfo"]["name"], "shattered-islands");
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     }
 
@@ -260,6 +260,34 @@ fn mcp_place_and_restore_testwin() {
     let r = m.call("nope", json!({}));
     assert_eq!(r["error"]["code"], -32602, "{r}");
 
+    m.finish();
+}
+
+#[test]
+#[ignore = "may start a resident if the check regresses; run with --ignored --test-threads=1"]
+fn mcp_refuses_to_start_beside_an_older_version() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let h = Harness::new("mcp_refuses_beside_older");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let _enter = rt.enter();
+    let _older = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(h.legacy_pipe_name())
+        .expect("older version's pipe");
+
+    let mut m = Mcp::spawn(&h);
+    m.initialize();
+    let r = m.call("list_islands", json!({}));
+    assert!(is_error(&r), "{r}");
+    assert!(text(&r).contains("older version"), "{r}");
+    assert!(
+        !h.pipe_reachable(Duration::ZERO),
+        "no resident may start beside an older version"
+    );
     m.finish();
 }
 

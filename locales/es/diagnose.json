@@ -73,7 +73,7 @@
   "diagnose.tip.head": "t = {t} · {origin}",
   "diagnose.tip.tail": " · estilo {style} · ex-estilo {exstyle} · {rect}",
   "diagnose.initial_state": "Estado inicial · {tip}",
-  "diagnose.rec.style_reverted": "{process} restaura el marco de la ventana después de quitárselo. Comprueba que sus ajustes no fuerzan el modo ventana con marco; Borderless Shatter reafirma el estilo hasta {max_reasserts} veces por ciclo y deja de insistir si el juego se resiste.",
+  "diagnose.rec.style_reverted": "{process} restaura el marco de la ventana después de quitárselo. Comprueba que sus ajustes no fuerzan el modo ventana con marco; Shattered Islands reafirma el estilo hasta {max_reasserts} veces por ciclo y deja de insistir si el juego se resiste.",
   "diagnose.rec.position_forced": "{process} vuelve a mover la ventana después de colocarla, aunque conserva el tamaño. Busca una opción del juego que bloquee o centre la posición de la ventana.",
   "diagnose.rec.warscape_resolution": "Motor Warscape: con el juego cerrado y tras hacer una copia de preferences.script.txt, pon fix_res false, fix_window_pos false, x_res {x_res} e y_res {y_res} ({how}).",
   "diagnose.rec.warscape_how_unaware": "el juego va sin conciencia de DPI: usa el tamaño de la isla ({w}x{h}) dividido por dpi/96 (este monitor está al {pct}, dpi {dpi}: {x_res}x{y_res})",

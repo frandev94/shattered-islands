@@ -1,7 +1,7 @@
-//! On-disk record of managed windows (`%LOCALAPPDATA%\BorderlessShatter\state.json`), so a crash
+//! On-disk record of managed windows (`%LOCALAPPDATA%\ShatteredIslands\state.json`), so a crash
 //! of the resident process does not lose the original state needed to restore them.
 //!
-//! With `BORDERLESS_SHATTER_INSTANCE=<s>` the file is `state.<s>.json`, since it lists the windows
+//! With `SHATTERED_ISLANDS_INSTANCE=<s>` the file is `state.<s>.json`, since it lists the windows
 //! that one resident manages; `profiles.json` and `settings.json` stay shared by every instance.
 
 use std::path::{Path, PathBuf};
@@ -114,10 +114,10 @@ impl StateStore {
     }
 }
 
-/// `<base>\BorderlessShatter\state[.<suffix>].json`.
+/// `<base>\ShatteredIslands\state[.<suffix>].json`.
 fn path_in(base: &Path, suffix: Option<&str>) -> PathBuf {
     let name = suffix.map_or_else(|| "state.json".to_owned(), |s| format!("state.{s}.json"));
-    base.join("BorderlessShatter").join(name)
+    base.join("ShatteredIslands").join(name)
 }
 
 #[cfg(test)]
@@ -169,11 +169,11 @@ mod tests {
         let base = Path::new(r"C:\Local");
         assert_eq!(
             path_in(base, None),
-            Path::new(r"C:\Local\BorderlessShatter\state.json")
+            Path::new(r"C:\Local\ShatteredIslands\state.json")
         );
         assert_eq!(
             path_in(base, Some("fix-store")),
-            Path::new(r"C:\Local\BorderlessShatter\state.fix-store.json")
+            Path::new(r"C:\Local\ShatteredIslands\state.fix-store.json")
         );
     }
 

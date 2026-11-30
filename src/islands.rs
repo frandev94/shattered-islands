@@ -7,8 +7,8 @@
 //! [`IslandError`] map to stable error codes; match those, never the message text.
 //!
 //! ```
-//! use borderless_shatter::islands::{presets, resolve, MonitorInfo};
-//! use borderless_shatter::window_state::Rect;
+//! use shattered_islands::islands::{presets, resolve, MonitorInfo};
+//! use shattered_islands::window_state::Rect;
 //!
 //! let monitors = [MonitorInfo {
 //!     index: 0,
@@ -276,7 +276,7 @@ pub fn canonical_ref(layouts: &[Layout], island_ref: &str) -> Option<String> {
 /// Splits `layout/island` into its two ids; exactly one `/` and both parts non-empty.
 ///
 /// ```
-/// use borderless_shatter::islands::{parse_ref, IslandError};
+/// use shattered_islands::islands::{parse_ref, IslandError};
 ///
 /// assert_eq!(parse_ref("halves-16-9/left").unwrap(), ("halves-16-9".into(), "left".into()));
 /// assert!(matches!(parse_ref("a/b/c"), Err(IslandError::BadRef(_))));

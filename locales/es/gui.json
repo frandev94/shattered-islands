@@ -6,10 +6,10 @@
   "gui.section.diagnose": "Diagnóstico",
   "gui.status.checking": "Comprobando…",
   "gui.status.starting": "Iniciando…",
-  "gui.status.start_failed": "No se pudo iniciar Borderless Shatter",
+  "gui.status.start_failed": "No se pudo iniciar Shattered Islands",
   "gui.status.connected": "Conectado",
-  "gui.status.down": "Borderless Shatter no está en marcha",
-  "gui.status.protocol_mismatch": "Borderless Shatter se está ejecutando en otra versión (protocolo {protocol}); reinícialo",
+  "gui.status.down": "Shattered Islands no está en marcha",
+  "gui.status.protocol_mismatch": "Shattered Islands se está ejecutando en otra versión (protocolo {protocol}); reinícialo",
   "gui.status.start": "Iniciar",
   "gui.error.code": "Código: {code}",
   "gui.notice.done": "Hecho",
@@ -20,11 +20,12 @@
   "gui.language.system": "Sistema",
   "gui.language.english": "English",
   "gui.language.spanish": "Español",
-  "gui.language.tray_note": "El menú de la bandeja cambia la próxima vez que se inicie Borderless Shatter.",
+  "gui.language.tray_note": "El menú de la bandeja cambia la próxima vez que se inicie Shattered Islands.",
   "gui.language.save_refused": "El fichero de ajustes no se puede modificar (no se puede leer o es de una versión más nueva), así que el idioma no se recordará.",
   "gui.language.save_failed": "No se pudo guardar el idioma, así que no se recordará.",
   "gui.autostart.label": "Iniciar al abrir sesión",
   "gui.autostart.other_path": "Apunta a otra copia: {path}. Actívalo de nuevo para usar esta.",
   "gui.autostart.disabled": "Desactivado en el Administrador de tareas. Al activarlo aquí se vuelve a habilitar.",
-  "gui.autostart.error": "No se pudo leer o cambiar el inicio al abrir sesión: {error}"
+  "gui.autostart.error": "No se pudo leer o cambiar el inicio al abrir sesión: {error}",
+  "gui.error.old_version_running": "Se está ejecutando una versión anterior (Borderless Shatter). Ciérrala desde su icono de la bandeja y pulsa Iniciar."
 }

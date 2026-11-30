@@ -60,7 +60,7 @@ jobs:
           import csv, hashlib, io, json, os, pathlib, re, subprocess, sys, traceback
 
           LOGS = pathlib.Path(os.environ["RUNNER_TEMP"], "e2e-logs")
-          APPDATA = pathlib.Path(os.environ["APPDATA"], "BorderlessShatter")
+          APPDATA = pathlib.Path(os.environ["APPDATA"], "ShatteredIslands")
           E2E_TMP = pathlib.Path("target", "e2e-tmp")
           PROBE = pathlib.Path("target", "debug", "examples", "session_probe.exe")
           PROBE_KEYS = ["window", "visible", "show_event", "style_roundtrip", "rect_roundtrip",
@@ -126,7 +126,7 @@ jobs:
 
           def check_hygiene(after):
               testwin = pids("testwin.exe")
-              resident = pids("borderless-shatter.exe")
+              resident = pids("shattered-islands.exe")
               tmp_clean = not E2E_TMP.exists() or not any(E2E_TMP.iterdir())
               appdata_same = appdata_state() == appdata_before
               ok = not testwin and resident == resident_before and tmp_clean and appdata_same
@@ -162,7 +162,7 @@ jobs:
 
           def main():
               global resident_before, testwin_before, appdata_before
-              resident_before = pids("borderless-shatter.exe")
+              resident_before = pids("shattered-islands.exe")
               testwin_before = pids("testwin.exe")
               appdata_before = appdata_state()
 
@@ -209,9 +209,9 @@ jobs:
               out += [f"| {n} | {r} | {p} | {f} | {c} | {'ok' if ok else 'FAILED'} |" for n, r, p, f, c, ok in suites]
               state = "absent" if appdata_before is None else f"{len(appdata_before)} file(s)"
               out += ["", "## Hygiene", "",
-                      f"Before: borderless-shatter.exe PIDs {resident_before}, testwin.exe PIDs {testwin_before}, "
-                      f"%APPDATA%\\BorderlessShatter {state}.", "",
-                      "| after | testwin.exe | borderless-shatter.exe PIDs | target/e2e-tmp | %APPDATA%\\BorderlessShatter | status |",
+                      f"Before: shattered-islands.exe PIDs {resident_before}, testwin.exe PIDs {testwin_before}, "
+                      f"%APPDATA%\\ShatteredIslands {state}.", "",
+                      "| after | testwin.exe | shattered-islands.exe PIDs | target/e2e-tmp | %APPDATA%\\ShatteredIslands | status |",
                       "|---|---|---|---|---|---|"]
               out += ["| " + " | ".join(cell(v) for v in row) + " |" for row in hygiene]
               out += ["", "## Result", ""] + ([f"- {cell(f)}" for f in failures] or ["All green."])

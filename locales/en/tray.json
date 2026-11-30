@@ -9,5 +9,6 @@
   "tray.status.pipe_stopped": "IPC pipe stopped: {error}",
   "tray.status.menu_error": "menu: {error}",
   "tray.autostart": "Start at sign-in",
-  "tray.status.autostart_error": "start at sign-in: {error}"
+  "tray.status.autostart_error": "start at sign-in: {error}",
+  "tray.error.old_version_running": "An older version (Borderless Shatter) is running. Quit it from its tray icon, then start Shattered Islands again."
 }

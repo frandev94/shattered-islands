@@ -1,6 +1,6 @@
 # Architecture
 
-Borderless Shatter is one Windows executable, `borderless-shatter.exe`, that makes game windows
+Shattered Islands is one Windows executable, `shattered-islands.exe`, that makes game windows
 borderless and places them in "islands" (rectangles on a monitor). It is a single Rust crate (library plus
 binary) with no runtime other than the OS.
 
@@ -16,8 +16,8 @@ One binary, four roles, chosen by the first argument (`src/main.rs`):
 | **CLI** (any other subcommand) | the user | Same IPC methods, JSON on stdout. Exit codes: 0 ok, 1 resident error, 2 usage, 3 resident unreachable. Never starts a resident. |
 
 Only the resident changes foreign windows, so there is one place where a restore can be guaranteed. A second
-resident is refused by a per-user mutex (`Local\BorderlessShatter.SingleInstance`, `src/win32/mod.rs`).
-`BORDERLESS_SHATTER_INSTANCE=<suffix>` gives an isolated instance (own mutex, pipe and `state.<suffix>.json`); a set but invalid value (not `[A-Za-z0-9-]{1,32}`, or not Unicode; empty counts as unset) is refused: resident, GUI and MCP exit with `fatal:` and code 1, the CLI exits with code 2 (`cli.error.invalid_instance`), never falling back to the real instance.
+resident is refused by a per-user mutex (`Local\ShatteredIslands.SingleInstance`, `src/win32/mod.rs`).
+`SHATTERED_ISLANDS_INSTANCE=<suffix>` gives an isolated instance (own mutex, pipe and `state.<suffix>.json`); a set but invalid value (not `[A-Za-z0-9-]{1,32}`, or not Unicode; empty counts as unset) is refused: resident, GUI and MCP exit with `fatal:` and code 1, the CLI exits with code 2 (`cli.error.invalid_instance`), never falling back to the real instance.
 The tests use it.
 
 ```mermaid
@@ -45,6 +45,7 @@ flowchart LR
 | `profiles.rs` | Serde model v2 (layouts, islands, `game_resolution`, title rules, ignore list), v1 migration, matching with precedence (`find`), profile identity (`ProfileKey`), the ignore list (built-in `EXCLUDED` processes and `EXCLUDED_CLASSES`, user `IgnoreEntry` by `IgnoreKey`, `is_ignored`), validation, atomic save, `revision`. |
 | `settings.rs` | `settings.json` (language). |
 | `autostart.rs` | Start at sign-in: the per-user `HKCU\...\Run` value and Task Manager's `StartupApproved` mark. Pure helpers (value name, quoting, blob parsing, classification, the Scoop `current` path of a versioned install) plus the registry calls. |
+| `migrate.rs` | One-time copy of the pre-rename data folders to the new ones at resident and panel start (never modifies the old folder beyond a `MIGRATED.txt` note), under a named mutex. Coexistence: the resident refuses to start while a pre-rename resident holds its mutex, and the CLI, MCP and panel say "an older version is running" when only the pre-rename pipe exists. |
 | `state_store.rs` | `state.json`: what the engine needs to restore windows (and the mouse clip) after an abrupt exit. |
 | `diagnose.rs` | Applies and samples a window to measure whether the game reverts the change. |
 | `watcher.rs` | `SetWinEventHook` on show, foreground and name change (plus per-process location hooks for managed windows); the callback filters and posts. |
@@ -85,7 +86,7 @@ waiting for its `delay_ms`, keeps its profile whatever its title becomes.
 
 ## IPC
 
-- **Pipe**: `\\.\pipe\BorderlessShatter-<SID>[-<suffix>]`, with the instance suffix when set (`pipe_name_for`,
+- **Pipe**: `\\.\pipe\ShatteredIslands-<SID>[-<suffix>]`, with the instance suffix when set (`pipe_name_for`,
   `src/ipc/pipe.rs`). The DACL is `D:P(A;;GA;;;<user SID>)`, a protected ACL for the current user only;
   remote clients are rejected, and the server's first instance uses `first_pipe_instance`, so a squatted
   pipe name is a hard error.
@@ -167,7 +168,7 @@ Reference for every client. All coordinates are physical pixels; hexadecimal sty
 
 ## Data files
 
-All in `BorderlessShatter\` under the user profile. Every write goes through `write_atomic` (`src/lib.rs`):
+All in `ShatteredIslands\` under the user profile. Every write goes through `write_atomic` (`src/lib.rs`):
 write `<file>.tmp`, `sync_all`, then rename, so a reader or a power cut sees the old file or the new one.
 
 | File | Location | Safety rules |
@@ -224,7 +225,7 @@ Things the code or its contributors depend on, with the reason in one line each.
 - **`profiles.json` is never destroyed.** Invalid JSON, a repeated key, an array where an object is expected, and a newer `version` are reported and left on disk; unknown fields are kept; a v1 file is read as v2 and only becomes v2 on disk when `set_profiles` or the panel saves, after a one-time `profiles.v1.bak`.
 - **`clip_cursor` clips to the client area, not to the island, and only for the foreground window.** With `game_resolution` the window is centred in a larger island, and the mouse must stay on the game. A background game must not trap the mouse while the user works in another window, so the clip follows the foreground and is released on every foreground change. Only profile-driven windows clip (`Plan::clip_cursor`, like `topmost`); `place`, `apply` with `use_profile: false` and `diagnose` never do. The clip is released with `ClipCursor(NULL)`, and only while `GetClipCursor` still equals the rect we set (SDL's rule): a clip another program set after ours stays, and the clip a game held before ours is never re-applied, which would trap the mouse once the game loses the focus. A window re-adopted after a crash is not clipped until it is applied again. Under `cfg(test)` the Win32 clip, foreground and client-area calls are an in-memory fake (`win32::fake`), so `cargo test` never clips the real cursor.
 - **Engine, IPC and MCP texts are English only.** Windows localizes OS error text, so messages carry `os error N` or `HRESULT 0x…` instead; clients match `code` and the panel renders its own sentence from `code` and `data`. Only the panel and the tray use the `es` catalog (fallback `es` → `en` → key).
-- **Locale order.** `BORDERLESS_SHATTER_LANG`, then the `language` setting, then the Windows UI language; the tray picks it up at the next resident start.
-- **Start at sign-in lives only in the registry.** The `Run` value `Borderless Shatter` (suffixed with the instance name when `BORDERLESS_SHATTER_INSTANCE` is set) holds the quoted path of the exe; there is no copy in `settings.json` or `profiles.json`. The panel and the tray both read it every time they show it (the tray when its menu opens) and write HKCU directly, since both run as the same user; no IPC method is involved. `StartupApproved\Run` is Task Manager's "Disabled" mark: status reports it, turning the entry on clears it, turning it off removes both. It is a user preference, not window state, so the restore-on-quit rules do not apply. Under `cfg(test)` every registry call fails, so `cargo test` never touches the real keys; the ignored e2e and CLI suites start real residents that only read the `Run` key (under their suffixed name) when they build the tray menu, and never write it.
+- **Locale order.** `SHATTERED_ISLANDS_LANG`, then the `language` setting, then the Windows UI language; the tray picks it up at the next resident start.
+- **Start at sign-in lives only in the registry.** The `Run` value `Shattered Islands` (suffixed with the instance name when `SHATTERED_ISLANDS_INSTANCE` is set) holds the quoted path of the exe; there is no copy in `settings.json` or `profiles.json`. The panel and the tray both read it every time they show it (the tray when its menu opens) and write HKCU directly, since both run as the same user; no IPC method is involved. `StartupApproved\Run` is Task Manager's "Disabled" mark: status reports it, turning the entry on clears it, turning it off removes both. It is a user preference, not window state, so the restore-on-quit rules do not apply. Under `cfg(test)` every registry call fails, so `cargo test` never touches the real keys; the ignored e2e and CLI suites start real residents that only read the `Run` key (under their suffixed name) when they build the tray menu, and never write it.
 - **MCP starts the resident, the CLI never does.** An assistant that calls `apply` without the app running cannot fix that itself, while a script that wants a failure should get exit code 3.
 - **`testwin` stands in for hostile games.** Real games cannot be made to revert a style or force a size on demand, so `examples/testwin.rs` imitates them; its timings differ slightly from the real ones (see `docs/GAMES.md`).
