@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Borderless Shatter is a free alternative to **Borderless Gaming**: a Windows tool that forces game windows into borderless fullscreen. It takes ideas from the open-source edition of Borderless Gaming (C# WinForms, GPL-2.0, up to 9.6.0): https://github.com/andrewmd5/Borderless-Gaming
+Shattered Islands is a free alternative to **Borderless Gaming**: a Windows tool that forces game windows into borderless fullscreen. It takes ideas from the open-source edition of Borderless Gaming (C# WinForms, GPL-2.0, up to 9.6.0): https://github.com/andrewmd5/Borderless-Gaming
 
 The resident is a tray process that owns the managed-window state; the GUI panel, the MCP server and the CLI are clients of its named pipe. Current features: core engine, islands, frameless windows, IPC, GUI with GPUI, MCP server, CLI and English/Spanish i18n; the IPC protocol and design constraints are in `ARCHITECTURE.md`. Roadmap: keyboard shortcuts to move the active window to an island. The implementation language is **Rust**: modern, small exe with no runtime.
 
@@ -29,22 +29,22 @@ Short map; module roles, the event loop, the IPC protocol, data files and invari
 | `ARCHITECTURE.md`, `CONTRIBUTING.md` | Code organisation; build, test and contribution rules. |
 | `locales/` | i18n catalogs: `en/` (source of truth) and `es/`, one JSON file per area. |
 | `tests/`, `examples/testwin.rs` | Integration suites and the fake game window they drive. |
-| `src/` | The crate (Rust): library + `borderless-shatter` binary. |
+| `src/` | The crate (Rust): library + `shattered-islands` binary. |
 | `target/` | Build output, ignored by git. |
 
 ## Development Commands
 
 ```bash
-cargo build                                # debug: target/debug/borderless-shatter.exe (console visible)
+cargo build                                # debug: target/debug/shattered-islands.exe (console visible)
 cargo build --release                      # release: windows subsystem, LTO, stripped
 cargo test                                 # lib unit tests (headless GUI included) + properties, i18n, cli, mcp tests; ignored suites: see Testing & QA
 cargo clippy --all-targets -- -D warnings  # must be clean
 cargo fmt --check
-borderless-shatter.exe mcp                 # MCP server over stdio
-borderless-shatter.exe list-windows        # CLI; see `borderless-shatter help` (resident must be running)
+shattered-islands.exe mcp                  # MCP server over stdio
+shattered-islands.exe list-windows         # CLI; see `shattered-islands help` (resident must be running)
 ```
 
-- Profiles: `%APPDATA%\BorderlessShatter\profiles.json` (created empty on first run). For manual tests, run the exe with `APPDATA` and `LOCALAPPDATA` pointing to temp folders, and `BORDERLESS_SHATTER_INSTANCE` set to a short suffix (1 to 32 characters of `A-Za-z0-9-`; an invalid value is refused, see Testing & QA), so the real profiles and state are untouched.
+- Profiles: `%APPDATA%\ShatteredIslands\profiles.json` (created empty on first run). For manual tests, run the exe with `APPDATA` and `LOCALAPPDATA` pointing to temp folders, and `SHATTERED_ISLANDS_INSTANCE` set to a short suffix (1 to 32 characters of `A-Za-z0-9-`; an invalid value is refused, see Testing & QA), so the real profiles and state are untouched.
 - Quit a running instance without the tray: post `WM_QUIT` (0x0012) to its GUI thread; it restores every managed window before exiting.
 
 ## Code Conventions & Common Patterns
@@ -55,7 +55,7 @@ borderless-shatter.exe list-windows        # CLI; see `borderless-shatter help` 
 - **Pure logic**: style masks, rect math and profile parsing/matching live in `window_state.rs` and `profiles.rs`, which import no `windows` types. Their unit tests sit in `#[cfg(test)]` modules in the same files.
 - **Event handling**: the resident's message-loop thread never calls `thread::sleep`. Delayed work is armed with `SetTimer` on the message-only window (`win32::set_timer`) and killed on its first `WM_TIMER`. The wndproc only queues events (plus killing that timer); the main loop drains the queue after each dispatch.
 - **Restore**: `Engine::capture` records original style, ex-style, rect and maximized state before any style or position change (the only earlier touch is `SW_RESTORE` on maximized or iconic windows, to read the normal rect). `restore` attempts every step even after a failure, always forgets the window, and returns the first error.
-- **Language and i18n**: the language is `BORDERLESS_SHATTER_LANG` > `settings.json` (`language`: `system`, `en`, `es`; written only by the panel) > the OS UI language. Code, identifiers, comments, commit messages and product docs are in English. User-facing text (GUI, tray, CLI output) goes through the i18n catalogs: English is the default and the source of truth, Spanish is the second shipped language, and a missing key falls back to English; never hard-code a user-facing string. MCP tool descriptions and the engine's `ErrorBody.message` stay English only (they are protocol); clients match error codes, never message text.
+- **Language and i18n**: the language is `SHATTERED_ISLANDS_LANG` > `settings.json` (`language`: `system`, `en`, `es`; written only by the panel) > the OS UI language. Code, identifiers, comments, commit messages and product docs are in English. User-facing text (GUI, tray, CLI output) goes through the i18n catalogs: English is the default and the source of truth, Spanish is the second shipped language, and a missing key falls back to English; never hard-code a user-facing string. MCP tool descriptions and the engine's `ErrorBody.message` stay English only (they are protocol); clients match error codes, never message text.
 
 ## Runtime/Tooling
 
@@ -91,7 +91,7 @@ Isolation (end-to-end and process tests):
 
 Determinism: proptest uses the fixed seed `0xB0_5EED`, no failure persistence and no `proptest-regressions` files. The default is 256 cases; go deeper with `PROPTEST_CASES=2000 cargo test --test properties`.
 
-Manual runs: point both `APPDATA` and `LOCALAPPDATA` at a temp folder and set a short `BORDERLESS_SHATTER_INSTANCE` (an invalid one is refused: exit 1 with `fatal:` for the resident, GUI and MCP, exit 2 for the CLI). `LOCALAPPDATA` holds `state.json`, so isolating only `APPDATA` is not enough.
+Manual runs: point both `APPDATA` and `LOCALAPPDATA` at a temp folder and set a short `SHATTERED_ISLANDS_INSTANCE` (an invalid one is refused: exit 1 with `fatal:` for the resident, GUI and MCP, exit 2 for the CLI). `LOCALAPPDATA` holds `state.json`, so isolating only `APPDATA` is not enough.
 
 Known gaps: the tray UI, the GUI beyond the headless Profiles tests (other views, pixels, real OS input), multi-monitor layouts, non-primary DPI, elevated windows and real games are not covered. A killed resident can leave a ghost tray icon behind; the harness quits gracefully first to avoid that. `.cargo/mutants.toml` configures cargo-mutants for pure logic only; mutation runs are not part of routine QA.
 

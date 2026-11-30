@@ -2618,7 +2618,7 @@ mod tests {
         let other = ErrorBody::new(ErrorCode::InvalidParams, "duplicate island");
         assert_eq!(
             remote_problem(&other).text,
-            "Borderless Shatter did not understand the request."
+            "Shattered Islands did not understand the request."
         );
         assert!(!is_readonly(&other));
         let down = transport_problem();

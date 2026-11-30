@@ -3,7 +3,7 @@
 //! that always cleans up.
 //!
 //! Isolation: every [`Harness`] owns a temp dir (`<target>/e2e-tmp/<test>-<pid>`) used as
-//! `APPDATA`/`LOCALAPPDATA`, and a random `BORDERLESS_SHATTER_INSTANCE` suffix that gives the
+//! `APPDATA`/`LOCALAPPDATA`, and a random `SHATTERED_ISLANDS_INSTANCE` suffix that gives the
 //! resident its own mutex and pipe. The test process never sets environment variables.
 //! Nothing here touches a window that the harness did not create.
 
@@ -19,14 +19,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use borderless_shatter::ipc::pipe::{Client, pipe_name_for};
-use borderless_shatter::ipc::{
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use shattered_islands::ipc::pipe::{Client, legacy_pipe_name_for, pipe_name_for};
+use shattered_islands::ipc::{
     ApplyResult, CallError, DiagnoseResult, ErrorBody, HelloResult, ListIslandsResult,
     ListWindowsResult, RestoreResult, WindowInfo,
 };
-use borderless_shatter::window_state::Rect;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use shattered_islands::window_state::Rect;
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
@@ -453,7 +453,7 @@ pub struct Harness {
 /// `<target>/<profile>`: where Cargo puts the main binary (and `examples/`). The test exe itself
 /// may live elsewhere (cargo's build-dir layout), so it is not used to find them.
 fn profile_dir() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_borderless-shatter"))
+    Path::new(env!("CARGO_BIN_EXE_shattered-islands"))
         .parent()
         .expect("the main binary lives in <target>/<profile>")
 }
@@ -517,19 +517,19 @@ impl Harness {
             .push(pid);
     }
 
-    /// `%APPDATA%\BorderlessShatter\profiles.json` of this harness' isolated resident.
+    /// `%APPDATA%\ShatteredIslands\profiles.json` of this harness' isolated resident.
     pub fn profiles_path(&self) -> PathBuf {
         self.dir
             .join("appdata")
-            .join("BorderlessShatter")
+            .join("ShatteredIslands")
             .join("profiles.json")
     }
 
-    /// `%LOCALAPPDATA%\BorderlessShatter\state.<suffix>.json` of this harness' isolated resident.
+    /// `%LOCALAPPDATA%\ShatteredIslands\state.<suffix>.json` of this harness' isolated resident.
     pub fn state_path(&self) -> PathBuf {
         self.dir
             .join("local")
-            .join("BorderlessShatter")
+            .join("ShatteredIslands")
             .join(format!("state.{}.json", self.suffix))
     }
 
@@ -540,15 +540,15 @@ impl Harness {
         fs::write(path, text).expect("write profiles.json");
     }
 
-    /// `borderless-shatter.exe <args>` with this harness' isolation (`APPDATA`, `LOCALAPPDATA`,
-    /// `BORDERLESS_SHATTER_INSTANCE`), `CREATE_NO_WINDOW` and a null stdin; not spawned. Usable
+    /// `shattered-islands.exe <args>` with this harness' isolation (`APPDATA`, `LOCALAPPDATA`,
+    /// `SHATTERED_ISLANDS_INSTANCE`), `CREATE_NO_WINDOW` and a null stdin; not spawned. Usable
     /// without a resident. Register what it spawns with [`Harness::track_pid`].
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_borderless-shatter"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_shattered-islands"));
         cmd.args(args)
             .env("APPDATA", self.dir.join("appdata"))
             .env("LOCALAPPDATA", self.dir.join("local"))
-            .env("BORDERLESS_SHATTER_INSTANCE", &self.suffix)
+            .env("SHATTERED_ISLANDS_INSTANCE", &self.suffix)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null());
         cmd
@@ -580,7 +580,7 @@ impl Harness {
             .stdout(Stdio::from(log.try_clone().expect("clone log")))
             .stderr(Stdio::from(log))
             .spawn()
-            .expect("start the resident (borderless-shatter.exe)");
+            .expect("start the resident (shattered-islands.exe)");
         self.track(child.id());
         self.resident = Some(child);
         self.connect()
@@ -592,6 +592,11 @@ impl Harness {
 
     pub fn pipe_name(&self) -> String {
         pipe_name_for(Some(&self.suffix)).expect("pipe name")
+    }
+
+    /// The pre-rename pipe of this harness' instance: a server on it plays an older version.
+    pub fn legacy_pipe_name(&self) -> String {
+        legacy_pipe_name_for(Some(&self.suffix)).expect("legacy pipe name")
     }
 
     pub fn connect(&self) -> Client {

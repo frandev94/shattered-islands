@@ -4,7 +4,7 @@ Reference for `profiles.json`: profiles, window title rules, the ignore list, is
 
 ## Profiles
 
-File: `%APPDATA%\BorderlessShatter\profiles.json`. If it does not exist, it is created empty at startup. The format version is `2`; a higher version is rejected and the file is left untouched. A version `1` file is read as is and migrated on the next save; the original is first copied once to `profiles.v1.bak`. Every save also keeps the replaced file as `profiles.json.prev`. An invalid file is reported and never overwritten.
+File: `%APPDATA%\ShatteredIslands\profiles.json`. If it does not exist, it is created empty at startup. The format version is `2`; a higher version is rejected and the file is left untouched. A version `1` file is read as is and migrated on the next save; the original is first copied once to `profiles.v1.bak`. Every save also keeps the replaced file as `profiles.json.prev`. An invalid file is reported and never overwritten.
 
 A key repeated in any object, or an array where an object is expected (`offsets`, `game_resolution`, `rect`), makes the file invalid, as for requests. The error names the repeated key (`duplicate key "_note"`) or the JSON path (`/profiles/0/offsets`), and the file is never overwritten. A version higher than `2` is reported as an unsupported version even if the file also repeats a key or uses an array where an object is expected; syntax and type errors are still reported first.
 
@@ -94,7 +94,7 @@ Windows on the ignore list are never touched: no profile is applied to them, `ap
 
 The built-in list is always on and cannot be edited:
 
-- processes: `explorer.exe`, `dwm.exe`, `shellexperiencehost.exe`, `startmenuexperiencehost.exe`, `searchhost.exe`, `textinputhost.exe`, `applicationframehost.exe`, `systemsettings.exe`, `lockapp.exe`, `taskmgr.exe`, `borderless-shatter.exe`, `gameoverlayui.exe` (Steam overlay), `gamebar.exe` and `gamebarftserver.exe` (Xbox Game Bar), `nvidia share.exe` (GeForce Experience overlay);
+- processes: `explorer.exe`, `dwm.exe`, `shellexperiencehost.exe`, `startmenuexperiencehost.exe`, `searchhost.exe`, `textinputhost.exe`, `applicationframehost.exe`, `systemsettings.exe`, `lockapp.exe`, `taskmgr.exe`, `shattered-islands.exe`, the pre-rename exe (see the README's Upgrading section), `gameoverlayui.exe` (Steam overlay), `gamebar.exe` and `gamebarftserver.exe` (Xbox Game Bar), `nvidia share.exe` (GeForce Experience overlay);
 - window classes: `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, `WorkerW`, `NotifyIconOverflowWindow`, `TaskListThumbnailWnd`, `#32768` (menus), `tooltips_class32`, `IME`, `MSCTFIME UI`, `CEF-OSC-WIDGET` (GeForce Experience overlay).
 
 Your own entries go in `ignore`, on top of the built-in list. An entry is `{"process": "Launcher.exe"}`, `{"class": "SplashWindow"}` or both, and with both a window must match both. `process` is compared by file name (a path works: its last segment is used) and `class` with the window class name, both ignoring case and spaces at the start and end; there are no wildcards. A blank field counts as absent. An entry with neither field is reported as `bad_ignore_entry` and never matches; a second entry with the same process and class is `duplicate_ignore` (informational). To find a window's class, look at `class` in `list-windows --include-ignored`. Unknown fields of an entry are kept.
@@ -132,10 +132,10 @@ On a 5120x1440 monitor each half is 2560x1440, 16:9. Older ids still work as ali
 
 | File | Location | Purpose |
 |---|---|---|
-| `profiles.json` | `%APPDATA%\BorderlessShatter\` | Profiles and layouts (see [Profiles](#profiles)) |
+| `profiles.json` | `%APPDATA%\ShatteredIslands\` | Profiles and layouts (see [Profiles](#profiles)) |
 | `profiles.json.prev` | same | The file as it was before the last save |
 | `profiles.v1.bak` | same | The original version 1 file, copied once on migration |
 | `settings.json` | same | `{ "version": 1, "language": "system" \| "en" \| "es" }`; written only by the panel; an invalid or newer file is ignored and never overwritten |
-| `state.json` | `%LOCALAPPDATA%\BorderlessShatter\` | Original state of the managed windows, used to re-adopt them after an abrupt shutdown, and the mouse clip we set, to free if the resident died while `clip_cursor` was on |
-| `state.<suffix>.json` | same | The same, for an isolated instance started with `BORDERLESS_SHATTER_INSTANCE=<suffix>` (1 to 32 characters of `A-Za-z0-9-`; it also gives that instance its own pipe and single-instance lock). An empty value counts as unset. A set but invalid value (other characters, too long, or not Unicode) is refused: the resident, `gui` and `mcp` exit with `fatal:` and code 1, the CLI exits with code 2 and prints `cli.error.invalid_instance`; it never falls back to the real instance |
+| `state.json` | `%LOCALAPPDATA%\ShatteredIslands\` | Original state of the managed windows, used to re-adopt them after an abrupt shutdown, and the mouse clip we set, to free if the resident died while `clip_cursor` was on |
+| `state.<suffix>.json` | same | The same, for an isolated instance started with `SHATTERED_ISLANDS_INSTANCE=<suffix>` (1 to 32 characters of `A-Za-z0-9-`; it also gives that instance its own pipe and single-instance lock). An empty value counts as unset. A set but invalid value (other characters, too long, or not Unicode) is refused: the resident, `gui` and `mcp` exit with `fatal:` and code 1, the CLI exits with code 2 and prints `cli.error.invalid_instance`; it never falls back to the real instance |
 | `state.json.bad` | same | A state file that could not be read, moved aside so its data is not lost |

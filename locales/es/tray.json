@@ -9,5 +9,6 @@
   "tray.status.pipe_stopped": "Tubería IPC detenida: {error}",
   "tray.status.menu_error": "menú: {error}",
   "tray.autostart": "Iniciar al abrir sesión",
-  "tray.status.autostart_error": "inicio al abrir sesión: {error}"
+  "tray.status.autostart_error": "inicio al abrir sesión: {error}",
+  "tray.error.old_version_running": "Se está ejecutando una versión anterior (Borderless Shatter). Ciérrala desde su icono de la bandeja y vuelve a iniciar Shattered Islands."
 }

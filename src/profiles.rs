@@ -9,7 +9,7 @@
 //! [`Warning::code`] values and `ErrorBody` codes are the stable contract, not message texts.
 //!
 //! ```
-//! use borderless_shatter::profiles::{find, parse, validate};
+//! use shattered_islands::profiles::{find, parse, validate};
 //!
 //! let file = parse(r#"{"version":2,"profiles":[{"process":"Game.exe","island":"halves-16-9/left"},
 //!     {"process":"game.exe","title":"Launcher","enabled":false}]}"#)
@@ -238,13 +238,13 @@ pub enum ProfileError {
     Utf16,
 }
 
-/// `%APPDATA%\BorderlessShatter\profiles.json`, shared by every `BORDERLESS_SHATTER_INSTANCE`.
+/// `%APPDATA%\ShatteredIslands\profiles.json`, shared by every `SHATTERED_ISLANDS_INSTANCE`.
 pub fn default_path() -> Result<PathBuf, ProfileError> {
     let base = std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
         .ok_or(ProfileError::NoAppData)?;
     Ok(PathBuf::from(base)
-        .join("BorderlessShatter")
+        .join("ShatteredIslands")
         .join("profiles.json"))
 }
 
@@ -252,7 +252,7 @@ pub fn default_path() -> Result<PathBuf, ProfileError> {
 /// or an array where an object is expected is [`ProfileError::Parse`]; a newer version wins over both.
 ///
 /// ```
-/// use borderless_shatter::profiles::{parse, ProfileError};
+/// use shattered_islands::profiles::{parse, ProfileError};
 ///
 /// assert!(matches!(parse(r#"{"version":99}"#), Err(ProfileError::UnsupportedVersion(99))));
 /// assert!(matches!(parse(r#"{"version":2,"_a":1,"_a":2}"#), Err(ProfileError::Parse(_))));
@@ -284,6 +284,7 @@ pub const EXCLUDED: &[&str] = &[
     "lockapp.exe",
     "taskmgr.exe",
     "borderless-shatter.exe",
+    "shattered-islands.exe",
     "gameoverlayui.exe",
     "gamebar.exe",
     "gamebarftserver.exe",
@@ -322,7 +323,7 @@ pub fn is_excluded(process_name: &str) -> bool {
 /// `user`, the user's ignore list.
 ///
 /// ```
-/// use borderless_shatter::profiles::{IgnoreEntry, is_ignored};
+/// use shattered_islands::profiles::{IgnoreEntry, is_ignored};
 ///
 /// let user = [IgnoreEntry { class: Some("UnityWndClass".into()), ..Default::default() }];
 /// assert!(is_ignored(&user, "game.exe", "unitywndclass"));
@@ -446,8 +447,8 @@ fn compiled(pattern: &str) -> Option<regex::Regex> {
 /// compiled-size limit.
 ///
 /// ```
-/// assert!(borderless_shatter::profiles::title_regex_ok("^Game \\d+$"));
-/// assert!(!borderless_shatter::profiles::title_regex_ok("(oops"));
+/// assert!(shattered_islands::profiles::title_regex_ok("^Game \\d+$"));
+/// assert!(!shattered_islands::profiles::title_regex_ok("(oops"));
 /// ```
 pub fn title_regex_ok(pattern: &str) -> bool {
     compiled(pattern).is_some()
@@ -597,7 +598,7 @@ impl JsonSchema for ProfileKey {
 ///
 /// ```
 /// assert_eq!(
-///     borderless_shatter::profiles::revision(b""),
+///     shattered_islands::profiles::revision(b""),
 ///     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 /// );
 /// ```
@@ -623,7 +624,7 @@ fn warn(code: &str, data: serde_json::Value) -> Warning {
 /// duplicates. Codes are stable; see [`is_blocking`] for those that reject a write.
 ///
 /// ```
-/// use borderless_shatter::profiles::{parse, validate};
+/// use shattered_islands::profiles::{parse, validate};
 ///
 /// let file = parse(r#"{"version":2,"profiles":[{"process":"a.exe","island":"nope/x"}]}"#).unwrap();
 /// assert_eq!(validate(&file)[0].code, "island_not_found");
@@ -797,7 +798,7 @@ pub fn is_blocking(code: &str) -> bool {
 /// Items not sent keep their keys.
 ///
 /// ```
-/// use borderless_shatter::profiles::{parse, upsert};
+/// use shattered_islands::profiles::{parse, upsert};
 ///
 /// let mut f = parse(r#"{"version":2,"profiles":[{"process":"a.exe"},{"process":"a.exe","title":"T"}]}"#)
 ///     .unwrap();
@@ -880,7 +881,7 @@ pub fn upsert_ignore(
 /// `<file>.prev` (best effort), and a v1 file is also copied to `profiles.v1.bak` (once).
 ///
 /// ```
-/// use borderless_shatter::profiles::{load, save_atomic};
+/// use shattered_islands::profiles::{load, save_atomic};
 ///
 /// let dir = std::env::temp_dir().join(format!("bs-doctest-profiles-{}", std::process::id()));
 /// let path = dir.join("profiles.json");
@@ -1524,6 +1525,7 @@ mod tests {
             "lockapp.exe",
             "taskmgr.exe",
             "borderless-shatter.exe",
+            "shattered-islands.exe",
             "GameOverlayUI.exe",
             "GameBar.exe",
             "GameBarFTServer.exe",
@@ -1546,7 +1548,7 @@ mod tests {
         ] {
             assert!(is_ignored(&[], "game.exe", &c.to_lowercase()), "{c}");
         }
-        assert_eq!((EXCLUDED.len(), EXCLUDED_CLASSES.len()), (15, 11));
+        assert_eq!((EXCLUDED.len(), EXCLUDED_CLASSES.len()), (16, 11));
         assert!(!is_ignored(&[], "game.exe", "UnityWndClass"));
         assert!(is_ignored(
             &[entry(Some("game.exe"), None)],

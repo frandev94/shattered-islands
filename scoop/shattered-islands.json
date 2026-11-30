@@ -22,7 +22,7 @@
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/frandev94/shattered-islands/releases/download/v$version/borderless-shatter.exe"
+        "url": "https://github.com/frandev94/shattered-islands/releases/download/v$version/shattered-islands.exe"
       }
     },
     "hash": {

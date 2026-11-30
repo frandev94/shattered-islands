@@ -9,8 +9,10 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PostQuitMessage, TranslateMessage,
+    DispatchMessageW, GetMessageW, MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostQuitMessage,
+    TranslateMessage,
 };
+use windows::core::{HSTRING, w};
 
 use crate::autostart::{self, Autostart};
 use crate::engine::{self, Engine, IpcItem, WM_SHATTER_IPC};
@@ -28,7 +30,7 @@ pub enum TrayCommand {
     Place(String),
     RestoreAll,
     Reload,
-    /// Launch `borderless-shatter gui` (the panel enforces its own single instance).
+    /// Launch `shattered-islands gui` (the panel enforces its own single instance).
     OpenPanel,
     /// Turn "Start at sign-in" on (or off, when it is on).
     ToggleAutostart,
@@ -63,7 +65,7 @@ fn toggle_autostart() -> Result<(), win32::Win32Error> {
     }
 }
 
-const TOOLTIP: &str = "Borderless Shatter";
+const TOOLTIP: &str = "Shattered Islands";
 
 /// Two-colour 32x32 square with a diagonal "crack".
 fn make_icon() -> anyhow::Result<Icon> {
@@ -259,11 +261,28 @@ fn ipc_handler(queue: mpsc::Sender<IpcItem>, msg_hwnd: isize) -> Handler {
 pub fn run() -> anyhow::Result<()> {
     // A set-but-invalid instance suffix stops here (fatal, exit 1): no mutex, tray or pipe.
     let suffix = crate::ipc::pipe::instance_suffix()?;
+    crate::i18n::init();
+    // An older version holds the pipe and the data: running beside it would fight over both.
+    // Never a MessageBox under `cargo test`.
+    if !cfg!(test) && win32::legacy_instance_running(suffix.as_deref()) {
+        // SAFETY: the HSTRING text and the static title outlive the call; no owner window.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(&*t("tray.error.old_version_running")),
+                w!("Shattered Islands"),
+                MB_OK | MB_ICONWARNING,
+            )
+        };
+        anyhow::bail!("an older version is running");
+    }
     // Held until the process exits; a second instance must not create a second tray icon.
     let Some(_single_instance) = win32::acquire_single_instance(suffix.as_deref())? else {
         return Ok(());
     };
-    crate::i18n::init();
+    if let Err(e) = autostart::migrate_legacy() {
+        eprintln!("autostart: {e}");
+    }
     let msg_hwnd = win32::create_message_window(engine::wnd_proc)?;
     let (queue, inbox) = mpsc::channel();
     let mut engine = Engine::new(msg_hwnd, inbox);

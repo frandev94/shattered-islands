@@ -4,7 +4,7 @@
 //! Arithmetic saturates instead of overflowing.
 //!
 //! ```
-//! use borderless_shatter::window_state::{Offsets, Rect, target_rect};
+//! use shattered_islands::window_state::{Offsets, Rect, target_rect};
 //!
 //! let monitor = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 //! // Crop 8 px off the left edge, extend 8 px past the right edge.
@@ -104,7 +104,7 @@ pub struct WindowState {
 /// Idempotent; other bits are untouched.
 ///
 /// ```
-/// use borderless_shatter::window_state::{borderless_styles, STYLE_REMOVE};
+/// use shattered_islands::window_state::{borderless_styles, STYLE_REMOVE};
 ///
 /// let (style, ex) = borderless_styles(0x1000_0000 | STYLE_REMOVE, 0);
 /// assert_eq!((style, ex), (0x1000_0000, 0));

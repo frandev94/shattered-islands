@@ -1,4 +1,4 @@
-//! Command-line client (`borderless-shatter <subcommand>`): one IPC request
+//! Command-line client (`shattered-islands <subcommand>`): one IPC request
 //! per run, sent to the resident, which the CLI never starts. Exit codes: 0 ok (result JSON on
 //! stdout), 1 the resident answered `error` (`{"error":…}` on stdout), 2 usage error (stderr,
 //! resident not contacted), 3 resident unreachable / transport failure / protocol mismatch.
@@ -424,7 +424,12 @@ fn call(inv: &Invocation) -> Outcome {
     let mut client = match Client::connect(CONNECT_TIMEOUT) {
         Ok(c) => c,
         Err(IpcError::NotRunning) => {
-            return Outcome::Unreachable(t("cli.error.not_running").into_owned());
+            let text = if crate::ipc::pipe::legacy_pipe_present() {
+                t("cli.error.old_version_running")
+            } else {
+                t("cli.error.not_running")
+            };
+            return Outcome::Unreachable(text.into_owned());
         }
         Err(e) => return Outcome::Unreachable(tf("cli.error.transport", &[("reason", &e)])),
     };
@@ -473,7 +478,7 @@ fn emit(text: &str, code: i32) {
     }
 }
 
-/// A set-but-invalid `BORDERLESS_SHATTER_INSTANCE` is a usage error (exit 2): never fall back to
+/// A set-but-invalid `SHATTERED_ISLANDS_INSTANCE` is a usage error (exit 2): never fall back to
 /// the real resident's pipe.
 fn check_instance(suffix: Result<Option<String>, InvalidInstance>) -> Result<(), String> {
     suffix
@@ -481,7 +486,7 @@ fn check_instance(suffix: Result<Option<String>, InvalidInstance>) -> Result<(),
         .map_err(|e| tf("cli.error.invalid_instance", &[("value", &e.0)]))
 }
 
-/// `borderless-shatter <subcommand> …` (program name already stripped). Returns the exit code.
+/// `shattered-islands <subcommand> …` (program name already stripped). Returns the exit code.
 pub fn run(args: Vec<OsString>) -> i32 {
     attach_parent_console();
     crate::i18n::init();
@@ -1039,7 +1044,7 @@ mod tests {
         let en = check_instance(parse_instance(Some("fix ipc"))).expect_err("invalid");
         assert_eq!(
             en,
-            "BORDERLESS_SHATTER_INSTANCE \"fix ipc\" is invalid: use 1 to 32 characters from \
+            "SHATTERED_ISLANDS_INSTANCE \"fix ipc\" is invalid: use 1 to 32 characters from \
              A-Z, a-z, 0-9 and -, or leave it empty"
         );
         assert_eq!(render(&Outcome::Usage(en.clone()), false).1, 2);
@@ -1052,7 +1057,7 @@ mod tests {
     #[test]
     fn help_is_the_locale_usage() {
         let _g = scoped_locale(Locale::En);
-        assert!(usage().starts_with("Usage: borderless-shatter <subcommand>"));
+        assert!(usage().starts_with("Usage: shattered-islands <subcommand>"));
         drop(_g);
         let _g = scoped_locale(Locale::Es);
         assert_eq!(usage(), t("cli.usage"));

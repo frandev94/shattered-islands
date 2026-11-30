@@ -1,6 +1,6 @@
 # Panel
 
-The panel is the GUI client of the resident program: `borderless-shatter gui`, a separate process that talks to the resident through the named pipe. Back to the [README](../README.md#usage).
+The panel is the GUI client of the resident program: `shattered-islands gui`, a separate process that talks to the resident through the named pipe. Back to the [README](../README.md#usage).
 
 ## Panel views
 
@@ -13,11 +13,11 @@ The panel is the GUI client of the resident program: `borderless-shatter gui`, a
 
 ## Language
 
-The panel has a language selector (System, English, Spanish). The choice is stored in `settings.json`. The language is picked in this order: the `BORDERLESS_SHATTER_LANG` environment variable (`en` or `es`), then `settings.json`, then the Windows display language (Spanish if it is Spanish, English otherwise). The tray menu picks the new language the next time the program starts. MCP tool descriptions and the engine's error messages are always English.
+The panel has a language selector (System, English, Spanish). The choice is stored in `settings.json`. The language is picked in this order: the `SHATTERED_ISLANDS_LANG` environment variable (`en` or `es`), then `settings.json`, then the Windows display language (Spanish if it is Spanish, English otherwise). The tray menu picks the new language the next time the program starts. MCP tool descriptions and the engine's error messages are always English.
 
 ## Start at sign-in
 
-A "Start at sign-in" switch in the panel (next to the language selector) and a checkable item in the tray menu start the tray at Windows sign-in. It is off by default, needs no administrator rights, and writes one per-user entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` only when you turn it on; turning it off removes it. The registry is the only record (nothing is stored in `settings.json`), so the panel and the tray always show what Windows has. If the entry points to another copy of the program, the panel says which one; turning it on again makes it start this copy. If you disabled it in Task Manager's Startup tab, the panel says so; turning it on here re-enables it. An instance started with `BORDERLESS_SHATTER_INSTANCE` uses its own entry name.
+A "Start at sign-in" switch in the panel (next to the language selector) and a checkable item in the tray menu start the tray at Windows sign-in. It is off by default, needs no administrator rights, and writes one per-user entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` only when you turn it on; turning it off removes it. The registry is the only record (nothing is stored in `settings.json`), so the panel and the tray always show what Windows has. If the entry points to another copy of the program, the panel says which one; turning it on again makes it start this copy. If you disabled it in Task Manager's Startup tab, the panel says so; turning it on here re-enables it. An instance started with `SHATTERED_ISLANDS_INSTANCE` uses its own entry name.
 
 Installed with Scoop, the program runs from a folder named after its version (`...\apps\shattered-islands\<version>\`), which `scoop update` stops using and `scoop cleanup` deletes. When the version-independent `...\apps\shattered-islands\current\` path exists, the entry stores that path instead, so it keeps starting the program after an update. That `current` path counts as this copy; an entry that names an older version folder shows as another copy, and turning the switch on again repairs it.
 

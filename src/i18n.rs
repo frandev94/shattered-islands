@@ -13,7 +13,9 @@ use serde_json::Value;
 use crate::ipc::ErrorCode;
 
 /// Overrides the settings file and the OS language: `en` or `es`, case-insensitive.
-pub const ENV_VAR: &str = "BORDERLESS_SHATTER_LANG";
+pub const ENV_VAR: &str = "SHATTERED_ISLANDS_LANG";
+/// Pre-rename name of [`ENV_VAR`], still read (with a warning).
+const LEGACY_ENV_VAR: &str = "BORDERLESS_SHATTER_LANG";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -329,7 +331,7 @@ fn render(template: &str, args: &[(&str, &dyn Display)]) -> String {
     out
 }
 
-/// Locale from, in order: `BORDERLESS_SHATTER_LANG`, the settings file (`None` = system), and
+/// Locale from, in order: `SHATTERED_ISLANDS_LANG`, the settings file (`None` = system), and
 /// the OS UI LANGID (any LANGID whose primary language is Spanish gives Spanish).
 pub fn resolve(env: Option<&str>, setting: Option<Locale>, langid: u16) -> Locale {
     env.and_then(Locale::from_code)
@@ -352,10 +354,16 @@ pub fn os_ui_language() -> u16 {
     unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }
 }
 
+/// The language env value as text; a non-Unicode value counts as absent (it is never a code).
+fn env_lang(raw: Option<std::ffi::OsString>) -> Option<String> {
+    raw.and_then(|v| v.into_string().ok())
+}
+
 /// Sets the process locale from the env var, `settings.json` and the OS. Called once at start by
 /// the resident, the panel and the CLI.
 pub fn init() -> Locale {
-    let env = std::env::var(ENV_VAR).ok();
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let env = env_lang(crate::env_var(ENV_VAR, LEGACY_ENV_VAR, &WARNED));
     let setting =
         crate::settings::default_path().and_then(|p| crate::settings::load(&p).settings.language);
     let l = resolve(env.as_deref(), setting, os_ui_language());
@@ -386,6 +394,15 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
+
+    #[test]
+    fn env_lang_takes_unicode_text_and_treats_non_unicode_as_absent() {
+        use std::os::windows::ffi::OsStringExt;
+        assert_eq!(env_lang(Some("es".into())), Some("es".to_owned()));
+        assert_eq!(env_lang(None), None);
+        let lone_surrogate = std::ffi::OsString::from_wide(&[u16::from(b'e'), 0xD800]);
+        assert_eq!(env_lang(Some(lone_surrogate)), None);
+    }
 
     fn test_catalogs() -> Vec<Catalog> {
         vec![

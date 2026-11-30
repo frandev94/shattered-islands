@@ -16,7 +16,7 @@ use tokio::io::{
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, PipeMode, ServerOptions};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Notify, oneshot};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
 };
@@ -24,7 +24,7 @@ use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
 };
-use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -102,11 +102,11 @@ fn sid_string_of_token(token: HANDLE) -> Result<String, IpcError> {
     })
 }
 
-/// `BORDERLESS_SHATTER_INSTANCE` is set but is not `[A-Za-z0-9-]{1,32}`. Never treated as unset:
+/// `SHATTERED_ISLANDS_INSTANCE` is set but is not `[A-Za-z0-9-]{1,32}`. Never treated as unset:
 /// that would silently share the real instance's pipe, mutex and state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "BORDERLESS_SHATTER_INSTANCE {0:?} is invalid: use 1 to 32 characters from A-Z, a-z, 0-9 and -"
+    "SHATTERED_ISLANDS_INSTANCE {0:?} is invalid: use 1 to 32 characters from A-Z, a-z, 0-9 and -"
 )]
 pub struct InvalidInstance(pub String);
 
@@ -121,23 +121,69 @@ pub fn parse_instance(raw: Option<&str>) -> Result<Option<String>, InvalidInstan
     }
 }
 
-/// Suffix from `BORDERLESS_SHATTER_INSTANCE` (isolated instances for tests).
+/// Suffix from `SHATTERED_ISLANDS_INSTANCE` (isolated instances for tests).
 pub fn instance_suffix() -> Result<Option<String>, InvalidInstance> {
-    // `var_os`: a non-Unicode value is set-but-invalid too (lossy text keeps it reportable).
-    let raw = std::env::var_os("BORDERLESS_SHATTER_INSTANCE");
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    suffix_from(crate::env_var(
+        "SHATTERED_ISLANDS_INSTANCE",
+        "BORDERLESS_SHATTER_INSTANCE",
+        &WARNED,
+    ))
+}
+
+/// Validates the raw env value. `var_os`: a non-Unicode value is set-but-invalid too (the lossy
+/// text keeps it reportable), never "unset".
+fn suffix_from(raw: Option<std::ffi::OsString>) -> Result<Option<String>, InvalidInstance> {
     parse_instance(raw.as_ref().map(|v| v.to_string_lossy()).as_deref())
 }
 
-/// `\\.\pipe\BorderlessShatter-<user SID>[-<suffix>]`: one pipe per user (the pipe namespace is
+/// `\\.\pipe\<base>-<sid>[-<suffix>]`, for an already validated `suffix`.
+fn pipe_name_in(base: &str, sid: &str, suffix: Option<&str>) -> String {
+    let mut n = format!(r"\\.\pipe\{base}-{sid}");
+    if let Some(s) = suffix {
+        n.push('-');
+        n.push_str(s);
+    }
+    n
+}
+
+/// `\\.\pipe\ShatteredIslands-<user SID>[-<suffix>]`: one pipe per user (the pipe namespace is
 /// machine-wide). An invalid suffix is an error.
 pub fn pipe_name_for(suffix: Option<&str>) -> Result<String, IpcError> {
     let suffix = parse_instance(suffix)?;
-    let mut n = format!(r"\\.\pipe\BorderlessShatter-{}", user_sid_string()?);
-    if let Some(s) = suffix {
-        n.push('-');
-        n.push_str(&s);
-    }
-    Ok(n)
+    Ok(pipe_name_in(
+        "ShatteredIslands",
+        &user_sid_string()?,
+        suffix.as_deref(),
+    ))
+}
+
+/// The pre-rename engine pipe of instance `suffix`: how a client recognises an older version.
+pub fn legacy_pipe_name_for(suffix: Option<&str>) -> Result<String, IpcError> {
+    let suffix = parse_instance(suffix)?;
+    Ok(pipe_name_in(
+        crate::LEGACY_ID,
+        &user_sid_string()?,
+        suffix.as_deref(),
+    ))
+}
+
+/// Whether a pipe called `name` exists, whatever its state: only "not found" means absent (a busy
+/// pipe times out the wait and still exists).
+pub fn pipe_exists(name: &str) -> bool {
+    // SAFETY: HSTRING gives a NUL-terminated wide string that outlives the call.
+    let waited = unsafe { WaitNamedPipeW(&windows::core::HSTRING::from(name), 1) };
+    waited.as_bool()
+        || windows::core::Error::from_thread().code() != ERROR_FILE_NOT_FOUND.to_hresult()
+}
+
+/// Whether an older (pre-rename) resident of this instance owns its pipe. Used to say so instead of
+/// "not running" when the new pipe is missing.
+pub fn legacy_pipe_present() -> bool {
+    instance_suffix()
+        .ok()
+        .and_then(|s| legacy_pipe_name_for(s.as_deref()).ok())
+        .is_some_and(|n| pipe_exists(&n))
 }
 
 /// Name of this user's engine pipe (per-user SID, plus the instance suffix when set).
@@ -671,8 +717,73 @@ mod tests {
     #[test]
     fn pipe_name_is_per_user() {
         let n = pipe_name_for(None).expect("name");
-        assert!(n.starts_with(r"\\.\pipe\BorderlessShatter-S-1-"), "{n}");
+        assert!(n.starts_with(r"\\.\pipe\ShatteredIslands-S-1-"), "{n}");
         assert!(!n.ends_with('-'), "{n}");
+    }
+
+    #[test]
+    fn pipe_name_in_for_both_ids_and_suffixes() {
+        assert_eq!(
+            pipe_name_in("ShatteredIslands", "S-1-5-21", None),
+            r"\\.\pipe\ShatteredIslands-S-1-5-21"
+        );
+        assert_eq!(
+            pipe_name_in("ShatteredIslands", "S-1-5-21", Some("e2e-1")),
+            r"\\.\pipe\ShatteredIslands-S-1-5-21-e2e-1"
+        );
+        assert_eq!(
+            pipe_name_in(crate::LEGACY_ID, "S-1-5-21", None),
+            r"\\.\pipe\BorderlessShatter-S-1-5-21"
+        );
+        assert_eq!(
+            pipe_name_in(crate::LEGACY_ID, "S-1-5-21", Some("e2e-1")),
+            r"\\.\pipe\BorderlessShatter-S-1-5-21-e2e-1"
+        );
+    }
+
+    #[test]
+    fn legacy_pipe_name_is_per_user_and_validates_the_suffix() {
+        let n = legacy_pipe_name_for(Some("a-1")).expect("name");
+        assert!(n.starts_with(r"\\.\pipe\BorderlessShatter-S-1-"), "{n}");
+        assert!(n.ends_with("-a-1"), "{n}");
+        assert!(legacy_pipe_name_for(Some("not valid!")).is_err());
+    }
+
+    #[test]
+    fn pipe_exists_sees_a_server_and_not_an_absent_name() {
+        let name = format!(r"\\.\pipe\bs-test-exists-{}", std::process::id());
+        assert!(!pipe_exists(&name));
+        let rt = rt();
+        let _enter = rt.enter();
+        let _server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .expect("server");
+        assert!(pipe_exists(&name));
+    }
+
+    #[test]
+    fn suffix_from_refuses_a_non_unicode_value_instead_of_treating_it_as_unset() {
+        use std::os::windows::ffi::OsStringExt;
+        let lone_surrogate = std::ffi::OsString::from_wide(&[u16::from(b'a'), 0xD800]);
+        let e = suffix_from(Some(lone_surrogate)).expect_err("set but invalid");
+        assert!(e.0.starts_with('a'), "{e:?}");
+        assert_eq!(suffix_from(Some("e2e-1".into())), Ok(Some("e2e-1".into())));
+        assert_eq!(suffix_from(None), Ok(None));
+    }
+
+    #[test]
+    fn pipe_exists_counts_a_busy_pipe() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let name = format!(r"\\.\pipe\bs-test-busy-{}-{nanos:08x}", std::process::id());
+        let (stop, t) = silent_server(&name);
+        // The only instance is now connected: the wait times out instead of finding it free.
+        let _client = Client::connect_named(&name, Duration::from_secs(2)).expect("connect");
+        assert!(pipe_exists(&name), "a busy pipe exists");
+        let _ = stop.send(());
+        t.join().expect("server thread");
     }
 
     /// A pipe server that accepts one client and then never answers; stops when `stop` fires.

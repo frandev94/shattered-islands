@@ -1,6 +1,6 @@
-//! `%APPDATA%\BorderlessShatter\settings.json` v1: `{ "version": 1, "language": "system"|"en"|"es" }`
+//! `%APPDATA%\ShatteredIslands\settings.json` v1: `{ "version": 1, "language": "system"|"en"|"es" }`
 //! (plan addendum W2, A1). Read by the resident, the panel and the CLI; written only by the panel.
-//! Shared by every `BORDERLESS_SHATTER_INSTANCE`, like `profiles.json` (only `state.json` is not).
+//! Shared by every `SHATTERED_ISLANDS_INSTANCE`, like `profiles.json` (only `state.json` is not).
 //! A missing, unreadable, invalid, oversized or newer file gives the defaults and is never
 //! overwritten: [`save`] only replaces a missing or valid v1 file, atomically.
 
@@ -52,7 +52,7 @@ pub fn default_path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
     Some(
         PathBuf::from(base)
-            .join("BorderlessShatter")
+            .join("ShatteredIslands")
             .join("settings.json"),
     )
 }
