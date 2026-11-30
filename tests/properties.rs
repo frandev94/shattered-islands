@@ -28,7 +28,7 @@ use shattered_islands::profiles::{
     SUPPORTED_VERSION,
 };
 use shattered_islands::window_state::{
-    EXSTYLE_REMOVE, Offsets, Rect, STYLE_REMOVE, borderless_styles, target_rect,
+    EXSTYLE_REMOVE, Offsets, Rect, STYLE_REMOVE, borderless_styles, clip_target, target_rect,
 };
 
 fn cfg() -> ProptestConfig {
@@ -485,6 +485,26 @@ proptest! {
         prop_assert_eq!(t.width(), m.width() - a + c);
         prop_assert_eq!(t.height(), m.height() - b + d);
         prop_assert_eq!(target_rect(m, Offsets::default()), m);
+    }
+
+    /// The clip lies on the client area and the screen, exists exactly when both are wanted and
+    /// overlap with positive area, and trimming it again changes nothing.
+    #[test]
+    fn clip_target_stays_on_client_and_screen(
+        wanted in any::<bool>(),
+        placed in any::<bool>(),
+        client in any_rect(),
+        screen in any_rect(),
+    ) {
+        let overlap = client.left.max(screen.left) < client.right.min(screen.right)
+            && client.top.max(screen.top) < client.bottom.min(screen.bottom);
+        let t = clip_target(wanted, placed, client, screen);
+        prop_assert_eq!(t.is_some(), wanted && placed && overlap);
+        if let Some(c) = t {
+            prop_assert!(within(c, client) && within(c, screen));
+            prop_assert!(c.left < c.right && c.top < c.bottom);
+            prop_assert_eq!(clip_target(true, true, c, screen), Some(c));
+        }
     }
 }
 

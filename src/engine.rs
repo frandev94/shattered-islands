@@ -45,6 +45,11 @@ pub type IpcItem = (Request, oneshot::Sender<Response>);
 const TIMER_TICK: usize = 1;
 /// SetTimer granularity is ~15.6 ms anyway; asking for less only wastes wakeups.
 const TICK_MS: u32 = 15;
+/// Periodic timer, armed only while a clip is held: each tick queues `Event::ClipPoll`.
+const TIMER_CLIP: usize = 2;
+/// How often a held clip is checked against the desktop: catches a foreground change no WinEvent
+/// reports, such as a NULL or a hidden foreground window.
+const CLIP_POLL_MS: u32 = 250;
 /// `diagnose` waits this long past `observe_ms` so the sampler has finished.
 const DIAG_MARGIN_MS: u64 = 30;
 /// Timeline entries kept in a `diagnose` reply so the line stays below the 1 MiB protocol limit.
@@ -64,6 +69,8 @@ enum Event {
     Changed(isize),
     MoveSize(isize, bool),
     Tick,
+    /// `TIMER_CLIP` fired: re-check a held clip.
+    ClipPoll,
 }
 
 thread_local! {
@@ -73,6 +80,12 @@ thread_local! {
     /// the real work (foreign-window Win32 calls) happens at one known place with exclusive
     /// access to the engine, never re-entrantly from inside a menu.
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `persist` wrote `state.json` (tests only).
+    static SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Window procedure of the message-only window; pass it to `win32::create_message_window`.
@@ -91,6 +104,7 @@ pub unsafe extern "system" fn wnd_proc(
         watcher::WM_SHATTER_CHANGED => Event::Changed(wparam.0 as isize),
         watcher::WM_SHATTER_MOVESIZE => Event::MoveSize(wparam.0 as isize, lparam.0 != 0),
         WM_TIMER if wparam.0 == TIMER_TICK => Event::Tick,
+        WM_TIMER if wparam.0 == TIMER_CLIP => Event::ClipPoll,
         WM_TIMER => {
             win32::kill_timer(h, wparam.0);
             return LRESULT(0);
@@ -406,6 +420,14 @@ fn release_clip(held: Rect) -> win32::Result<()> {
     Ok(())
 }
 
+/// The `cursor_clipped` record of a state file `Stored` could not parse: the one field worth
+/// acting on, since a clip left on is not harmless like a window nobody re-adopts. `None` when
+/// the file cannot be read, is not JSON, or has no well-formed record.
+fn salvage_clip(path: &Path) -> Option<Rect> {
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    serde_json::from_value(file.get_mut("cursor_clipped")?.take()).ok()
+}
+
 /// A panic unwinds through here: the cursor must not stay confined. The record stays on disk
 /// for the next start.
 impl Drop for Engine {
@@ -612,7 +634,12 @@ pub struct Engine {
     last_foreground: isize,
     /// The rect we confined the cursor to, while we hold a clip (persisted as `cursor_clipped`).
     clip_held: Option<Rect>,
+    /// The rect last asked of `ClipCursor`, while `clip_held` is set: unlike `clip_held` (what
+    /// Windows kept) it matches `clip_wanted` even when the metric and Windows trim differently,
+    /// so the poll compares with this.
+    clip_asked: Option<Rect>,
     tick_armed: bool,
+    clip_poll_armed: bool,
     status: Option<String>,
     menu_dirty: bool,
 }
@@ -659,7 +686,9 @@ impl Engine {
             auto_failed: HashSet::new(),
             last_foreground: 0,
             clip_held: None,
+            clip_asked: None,
             tick_armed: false,
+            clip_poll_armed: false,
             status,
             menu_dirty: false,
         }
@@ -713,24 +742,22 @@ impl Engine {
         let Some(store) = &self.store else { return };
         let stored = match store.load() {
             Ok(s) => s,
-            // Nothing is re-adopted, and the file is kept: the next save moves it aside first.
+            // Nothing is re-adopted, and the file is kept: the next save moves it aside first. Only
+            // the clip it records is acted on, and only while it is still in force.
             Err(e) => {
-                self.state_unreadable = Some(store.path().to_path_buf());
+                let path = store.path().to_path_buf();
                 self.note(format!("state: {e}"));
+                if let Some(held) = salvage_clip(&path) {
+                    self.release_left_clip(held);
+                }
+                self.state_unreadable = Some(path);
                 return;
             }
         };
         // A resident that died while the mouse was locked left its clip on: free it before
-        // anything else (if it is still ours). A failure keeps the record: the `persist` below
-        // writes it back and `sync_clip` retries.
-        self.clip_held = stored.cursor_clipped;
-        if let Some(held) = self.clip_held {
-            match release_clip(held) {
-                Ok(()) => self.clip_held = None,
-                Err(e) => self.note(format!(
-                    "mouse lock: could not release the clip a previous run left: {e}"
-                )),
-            }
+        // anything else (if it is still ours).
+        if let Some(held) = stored.cursor_clipped {
+            self.release_left_clip(held);
         }
         let now = self.now();
         let layouts = self.layouts();
@@ -773,6 +800,22 @@ impl Engine {
         self.sync_clip();
     }
 
+    /// Frees the clip a previous run left (`held`, from its record) while it is still ours. A
+    /// failure keeps the record: the next `persist` writes it back and `sync_clip` retries.
+    fn release_left_clip(&mut self, held: Rect) {
+        self.clip_held = Some(held);
+        self.clip_asked = Some(held);
+        match release_clip(held) {
+            Ok(()) => {
+                self.clip_held = None;
+                self.clip_asked = None;
+            }
+            Err(e) => self.note(format!(
+                "mouse lock: could not release the clip a previous run left: {e}"
+            )),
+        }
+    }
+
     /// Restores everything; called after the message loop ends.
     pub fn shutdown(&mut self) {
         self.diags.clear();
@@ -804,7 +847,11 @@ impl Engine {
             cursor_clipped: self.clip_held,
         };
         match save_state(store, &mut self.state_unreadable, &stored) {
-            Ok(()) => true,
+            Ok(()) => {
+                #[cfg(test)]
+                SAVES.with(|s| s.set(s.get() + 1));
+                true
+            }
             Err(e) => {
                 self.note(format!("state: {e}"));
                 false
@@ -938,6 +985,11 @@ impl Engine {
                     }
                 }
                 Event::Tick => self.tick(),
+                Event::ClipPoll => {
+                    if self.clip_wanted() != self.clip_asked {
+                        self.sync_clip();
+                    }
+                }
             }
         }
         while let Ok((req, tx)) = self.ipc_rx.try_recv() {
@@ -1263,6 +1315,16 @@ impl Engine {
         } else if !need && self.tick_armed {
             win32::kill_timer(self.msg_hwnd, TIMER_TICK);
             self.tick_armed = false;
+        }
+        let poll = self.clip_held.is_some();
+        if poll && !self.clip_poll_armed {
+            match win32::set_timer(self.msg_hwnd, TIMER_CLIP, CLIP_POLL_MS) {
+                Ok(()) => self.clip_poll_armed = true,
+                Err(e) => self.note(format!("timer: {e}")),
+            }
+        } else if !poll && self.clip_poll_armed {
+            win32::kill_timer(self.msg_hwnd, TIMER_CLIP);
+            self.clip_poll_armed = false;
         }
     }
 
@@ -1612,14 +1674,15 @@ impl Engine {
         self.sync_clip();
     }
 
-    /// The rect the cursor must be confined to right now: the client area of the foreground
-    /// window when it is a managed window whose profile has `clip_cursor` and whose style pass
+    /// The rect the cursor must be confined to right now: the client area (trimmed to the virtual
+    /// screen) of the foreground window when it is a managed window whose profile has `clip_cursor` and whose style pass
     /// is done. Recomputed from the desktop every time, so no event can leave it stale.
     fn clip_wanted(&self) -> Option<Rect> {
         let fg = foreground();
         let m = self.managed.get(&win32::hwnd_to_isize(fg))?;
         let client = win32::client_rect_screen(fg).ok()?;
-        window_state::clip_target(m.clip_cursor, m.delayed_until.is_none(), client)
+        let screen = win32::virtual_screen();
+        window_state::clip_target(m.clip_cursor, m.delayed_until.is_none(), client, screen)
     }
 
     /// Makes the cursor clip match [`Self::clip_wanted`]: confines it, renews the rect (the
@@ -1656,8 +1719,10 @@ impl Engine {
             self.note(format!("mouse lock: {e}"));
             return;
         }
-        // Windows trims the rect to the virtual screen, and the release compares with what is
-        // in force: record that.
+        self.clip_asked = Some(rect);
+        // The rect is already trimmed to the virtual screen, so this only writes when the metric
+        // and Windows disagree (a display change in between): the release compares with what
+        // is in force, so record that.
         if let Ok(set) = win32::get_clip_cursor()
             && set != rect
         {
@@ -1672,6 +1737,7 @@ impl Engine {
         match release_clip(held) {
             Ok(()) => {
                 self.clip_held = None;
+                self.clip_asked = None;
                 self.persist();
             }
             Err(e) => self.note(format!("mouse lock: {e}")),
@@ -2779,7 +2845,9 @@ mod tests {
             auto_failed: HashSet::new(),
             last_foreground: 0,
             clip_held: None,
+            clip_asked: None,
             tick_armed: false,
+            clip_poll_armed: false,
             status: None,
             menu_dirty: false,
         }
@@ -3404,6 +3472,7 @@ mod tests {
     /// fake records what `state.json` held each time the cursor was clipped.
     fn clip_engine(tag: &str, clip: bool) -> (Engine, PathBuf) {
         win32::fake::reset();
+        SAVES.with(|s| s.set(0));
         let dir = temp_state_dir(tag);
         let mut e = bare_engine();
         e.store = Some(StateStore::open(dir.join("state.json")));
@@ -3414,6 +3483,10 @@ mod tests {
             d.probe = Some(dir.join("state.json"));
         });
         (e, dir)
+    }
+
+    fn saves() -> u32 {
+        SAVES.with(|s| s.get())
     }
 
     fn saved_clip(dir: &Path) -> Option<Rect> {
@@ -3477,6 +3550,9 @@ mod tests {
         case("empty_client", true, &|_| {
             desk(|d| d.clients.insert(GAME, r(5, 5, 5, 5)));
         });
+        case("off_screen", true, &|_| {
+            desk(|d| d.clients.insert(GAME, r(2000, 0, 2600, 500)));
+        });
         case("client_unreadable", true, &|_| {
             desk(|d| d.clients.remove(&GAME));
         });
@@ -3529,15 +3605,70 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_the_desktop_trimmed_is_recorded_as_set_so_it_can_be_released() {
-        let (mut e, dir) = clip_engine("clip_trimmed", true);
-        // A client area hanging off the virtual screen: Windows keeps only the visible part.
-        desk(|d| d.clients.insert(GAME, r(-100, 0, 500, 500)));
+    fn a_clip_hanging_off_the_screen_is_trimmed_before_it_is_recorded_once() {
+        // (client area off the screen, what Windows keeps of it)
+        for (tag, client, trimmed) in [
+            ("left", r(-100, 0, 500, 500), r(0, 0, 500, 500)),
+            (
+                "right_bottom",
+                r(1600, 800, 2200, 1300),
+                r(1600, 800, 1920, 1080),
+            ),
+        ] {
+            let (mut e, dir) = clip_engine(&format!("clip_trimmed_{tag}"), true);
+            desk(|d| d.clients.insert(GAME, client));
+            e.sync_clip();
+            assert_eq!(saves(), 1, "{tag}: one write on acquire");
+            assert_eq!(desk(|d| d.clip_calls.clone()), [Some(trimmed)], "{tag}");
+            let at_clip = desk(|d| d.probed.clone());
+            assert_eq!(at_clip.len(), 1, "{tag}: one ClipCursor call");
+            let on_disk: Stored = serde_json::from_str(at_clip[0].as_deref().unwrap()).unwrap();
+            assert_eq!(
+                on_disk.cursor_clipped,
+                Some(trimmed),
+                "{tag}: on disk first"
+            );
+            assert_eq!(desk(|d| d.clip), trimmed, "{tag}");
+            assert_eq!(e.clip_held, Some(trimmed), "{tag}");
+            assert_eq!(saved_clip(&dir), Some(trimmed), "{tag}");
+
+            focus_moves_to(&mut e, GAME);
+            focus_moves_to(&mut e, GAME);
+            assert_eq!(saves(), 1, "{tag}: later syncs write nothing");
+            assert_eq!(desk(|d| d.clip_calls.len()), 3, "{tag}: still renewed");
+
+            focus_moves_to(&mut e, OTHER);
+            assert_free(&e, &dir, tag);
+            assert_eq!(saves(), 2, "{tag}: the release writes once");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_window_moved_off_the_screen_releases_the_clip() {
+        let (mut e, dir) = clip_engine("clip_moved_off", true);
         e.sync_clip();
-        let trimmed = r(0, 0, 500, 500);
-        assert_eq!(desk(|d| d.clip), trimmed);
-        assert_eq!(e.clip_held, Some(trimmed));
-        assert_eq!(saved_clip(&dir), Some(trimmed));
+        assert_eq!(desk(|d| d.clip), client());
+        desk(|d| d.clients.insert(GAME, r(2000, 0, 2600, 500)));
+        EVENTS.with_borrow_mut(|q| q.push(Event::MoveSize(GAME, false)));
+        e.drain();
+        assert_free(&e, &dir, "moved off");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_metric_that_disagrees_with_windows_still_records_the_clip_in_force() {
+        let (mut e, dir) = clip_engine("clip_disagree", true);
+        // The metric claims a wider screen than the one Windows trims to.
+        desk(|d| {
+            d.screen = r(-500, 0, 1920, 1080);
+            d.clients.insert(GAME, r(-100, 0, 500, 500));
+        });
+        e.sync_clip();
+        let in_force = r(0, 0, 500, 500);
+        assert_eq!(desk(|d| d.clip), in_force);
+        assert_eq!(e.clip_held, Some(in_force));
+        assert_eq!(saved_clip(&dir), Some(in_force));
         focus_moves_to(&mut e, OTHER);
         assert_free(&e, &dir, "released");
         std::fs::remove_dir_all(dir).unwrap();
@@ -3663,6 +3794,258 @@ mod tests {
         e.sync_clip();
         assert_free(&e, &dir, "retried");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_state_file_still_releases_the_clip_it_records() {
+        let rect = serde_json::to_string(&client()).unwrap();
+        let theirs = r(10, 10, 500, 500);
+        // An engine started over `body` while the desktop clip is `now` (`fail`: ClipCursor fails).
+        let start = |tag: &str, body: &str, now: Rect, fail: bool| {
+            win32::fake::reset();
+            let dir = temp_state_dir(tag);
+            std::fs::write(dir.join("state.json"), body).unwrap();
+            desk(|d| {
+                d.clip = now;
+                d.fail_clip = fail;
+            });
+            let mut e = bare_engine();
+            e.store = Some(StateStore::open(dir.join("state.json")));
+            e.readopt();
+            (e, dir)
+        };
+        let broken = format!(r#"{{"entries":"broken","cursor_clipped":{rect}}}"#);
+
+        // (a) our rect is still in force: freed, though nothing else of the file is read.
+        let (mut e, dir) = start("unreadable_ours", &broken, client(), false);
+        assert_eq!(desk(|d| d.clip), win32::fake::SCREEN, "cursor");
+        assert_eq!(desk(|d| d.clip_calls.clone()), [None]);
+        assert_eq!(e.clip_held, None);
+        assert!(e.managed.is_empty(), "nothing re-adopted");
+        assert!(e.take_status().is_some_and(|s| s.starts_with("state:")));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // (b) another program's clip is in force: not ours to undo.
+        let (e, dir) = start("unreadable_theirs", &broken, theirs, false);
+        assert_eq!(desk(|d| d.clip), theirs);
+        assert!(desk(|d| d.clip_calls.is_empty()), "no ClipCursor call");
+        assert_eq!(e.clip_held, None);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // (c) not JSON, or not readable at all: nothing to act on.
+        let (e, dir) = start(
+            "unreadable_truncated",
+            r#"{"cursor_clipped":"#,
+            client(),
+            false,
+        );
+        assert_eq!(desk(|d| d.clip), client());
+        assert!(desk(|d| d.clip_calls.is_empty()), "truncated JSON");
+        assert_eq!(e.clip_held, None);
+        std::fs::remove_dir_all(dir).unwrap();
+        win32::fake::reset();
+        let dir = temp_state_dir("unreadable_dir");
+        std::fs::create_dir(dir.join("state.json")).unwrap();
+        desk(|d| d.clip = client());
+        let mut e = bare_engine();
+        e.store = Some(StateStore::open(dir.join("state.json")));
+        e.readopt();
+        assert!(desk(|d| d.clip_calls.is_empty()), "unreadable file");
+        assert_eq!(e.clip_held, None);
+        assert!(e.take_status().is_some_and(|s| s.starts_with("state:")));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // (d) no record, or a malformed one.
+        for (tag, body) in [
+            ("null", r#"{"entries":"broken","cursor_clipped":null}"#),
+            (
+                "malformed",
+                r#"{"entries":"broken","cursor_clipped":{"left":"x"}}"#,
+            ),
+            ("absent", r#"{"entries":"broken"}"#),
+        ] {
+            let (e, dir) = start(&format!("unreadable_{tag}"), body, client(), false);
+            assert_eq!(desk(|d| d.clip), client(), "{tag}");
+            assert!(
+                desk(|d| d.clip_calls.is_empty()),
+                "{tag}: no ClipCursor call"
+            );
+            assert_eq!(e.clip_held, None, "{tag}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        // (e) the release fails: the record is kept, moved to `.bad`, written to the new file,
+        // and the normal path frees the cursor later.
+        let (mut e, dir) = start("unreadable_fail", &broken, client(), true);
+        assert_eq!(desk(|d| d.clip), client(), "still confined");
+        assert_eq!(e.clip_held, Some(client()), "still held");
+        assert!(e.take_status().is_some_and(|s| s.contains("mouse lock")));
+        assert!(e.persist());
+        assert!(dir.join("state.json.bad").exists(), "old file kept aside");
+        assert_eq!(saved_clip(&dir), Some(client()), "still recorded");
+        desk(|d| {
+            d.fail_clip = false;
+            d.foreground = OTHER;
+        });
+        e.sync_clip();
+        assert_free(&e, &dir, "retried");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn clip_poll(e: &mut Engine) {
+        EVENTS.with_borrow_mut(|q| q.push(Event::ClipPoll));
+        e.drain();
+    }
+
+    fn clip_timer() -> Option<u32> {
+        desk(|d| d.timers.get(&TIMER_CLIP).copied())
+    }
+
+    #[test]
+    fn the_clip_poll_is_armed_only_while_a_clip_is_held() {
+        let (mut e, dir) = clip_engine("poll_armed", true);
+        e.drain();
+        assert_eq!(clip_timer(), None, "nothing clipped");
+        e.sync_clip();
+        e.drain();
+        assert_eq!(clip_timer(), Some(CLIP_POLL_MS), "clip held");
+        focus_moves_to(&mut e, OTHER);
+        assert_eq!(clip_timer(), None, "released");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_foreground_change_no_event_reports_is_caught_by_the_clip_poll() {
+        // No foreground window at all, and a window the watcher filters out (not managed).
+        for (tag, foreground) in [("null", 0), ("unmanaged", OTHER)] {
+            let (mut e, dir) = clip_engine(&format!("poll_fg_{tag}"), true);
+            e.sync_clip();
+            e.drain();
+            assert_eq!(desk(|d| d.clip), client(), "{tag}: confined first");
+            desk(|d| d.foreground = foreground);
+            clip_poll(&mut e);
+            assert_free(&e, &dir, tag);
+            assert_eq!(clip_timer(), None, "{tag}: poll stopped");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_clip_poll_changes_nothing_while_the_clip_is_right() {
+        let (mut e, dir) = clip_engine("poll_steady", true);
+        e.sync_clip();
+        e.drain();
+        let (calls, writes) = (desk(|d| d.clip_calls.len()), saves());
+        for _ in 0..3 {
+            clip_poll(&mut e);
+        }
+        assert_eq!(desk(|d| d.clip_calls.len()), calls, "no ClipCursor call");
+        assert_eq!(saves(), writes, "no write");
+
+        // A clip another program set after ours is never overwritten by a poll.
+        let theirs = r(10, 10, 500, 500);
+        desk(|d| d.clip = theirs);
+        clip_poll(&mut e);
+        assert_eq!(desk(|d| d.clip), theirs);
+        assert_eq!(desk(|d| d.clip_calls.len()), calls, "still no call");
+        assert_eq!((saves(), e.clip_held), (writes, Some(client())));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_clip_poll_leaves_alone_a_clip_windows_trimmed_differently_from_the_metric() {
+        let (mut e, dir) = clip_engine("poll_disagree", true);
+        // The metric claims a wider screen than the one Windows trims to: the rect asked for
+        // never equals the one Windows keeps.
+        desk(|d| {
+            d.screen = r(-500, 0, 1920, 1080);
+            d.clients.insert(GAME, r(-100, 0, 500, 500));
+        });
+        e.sync_clip();
+        e.drain();
+        let in_force = r(0, 0, 500, 500);
+        assert_eq!(desk(|d| d.clip), in_force);
+        let (calls, writes) = (desk(|d| d.clip_calls.len()), saves());
+        for _ in 0..4 {
+            clip_poll(&mut e);
+        }
+        assert_eq!(desk(|d| d.clip_calls.len()), calls, "no ClipCursor call");
+        assert_eq!(saves(), writes, "no write");
+
+        // Another program's clip is never overwritten by a poll.
+        let theirs = r(10, 10, 500, 500);
+        desk(|d| d.clip = theirs);
+        clip_poll(&mut e);
+        assert_eq!(desk(|d| d.clip), theirs);
+        assert_eq!(desk(|d| d.clip_calls.len()), calls, "still no call");
+        assert_eq!(saves(), writes, "still no write");
+
+        // A real change of the rect asked for is followed.
+        desk(|d| {
+            d.clip = in_force;
+            d.clients.insert(GAME, r(-100, 0, 600, 500));
+        });
+        clip_poll(&mut e);
+        assert_eq!(desk(|d| d.clip), r(0, 0, 600, 500));
+        assert_eq!(desk(|d| d.clip_calls.len()), calls + 1, "re-clipped once");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_clip_timer_is_set_once_while_the_clip_stays_held() {
+        let (mut e, dir) = clip_engine("poll_timer_once", true);
+        e.sync_clip();
+        e.drain();
+        for _ in 0..3 {
+            e.sync_clip();
+            e.sync_timer();
+            clip_poll(&mut e);
+            focus_moves_to(&mut e, GAME);
+        }
+        let sets = desk(|d| d.timer_sets.iter().filter(|&&id| id == TIMER_CLIP).count());
+        let kills = desk(|d| d.timer_kills.iter().filter(|&&id| id == TIMER_CLIP).count());
+        assert_eq!((sets, kills), (1, 0), "armed once, never killed");
+        focus_moves_to(&mut e, OTHER);
+        assert_eq!(
+            desk(|d| d.timer_kills.iter().filter(|&&id| id == TIMER_CLIP).count()),
+            1
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_clip_poll_follows_a_window_that_moved_without_a_drag_event() {
+        let (mut e, dir) = clip_engine("poll_moved", true);
+        e.sync_clip();
+        e.drain();
+        let writes = saves();
+        let moved = r(200, 100, 1480, 820);
+        desk(|d| d.clients.insert(GAME, moved));
+        clip_poll(&mut e);
+        assert_eq!(desk(|d| d.clip), moved);
+        assert_eq!((e.clip_held, saved_clip(&dir)), (Some(moved), Some(moved)));
+        assert_eq!(saves(), writes + 1, "one write");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wnd_proc_turns_the_clip_timer_into_a_poll() {
+        win32::fake::reset();
+        desk(|d| {
+            d.timers.insert(TIMER_CLIP, CLIP_POLL_MS);
+            d.timers.insert(99, 1);
+        });
+        // SAFETY: a plain call of the window procedure with a null window; it only enqueues.
+        unsafe { wnd_proc(HWND::default(), WM_TIMER, WPARAM(TIMER_CLIP), LPARAM(0)) };
+        assert!(EVENTS.with_borrow(|q| matches!(q.as_slice(), [Event::ClipPoll])));
+        assert_eq!(clip_timer(), Some(CLIP_POLL_MS), "the poll keeps running");
+
+        // Any other timer is still one-shot: killed, no event.
+        EVENTS.with_borrow_mut(|q| q.clear());
+        // SAFETY: as above.
+        unsafe { wnd_proc(HWND::default(), WM_TIMER, WPARAM(99), LPARAM(0)) };
+        assert!(EVENTS.with_borrow(|q| q.is_empty()));
+        assert_eq!(desk(|d| d.timers.get(&99).copied()), None);
     }
 
     #[test]

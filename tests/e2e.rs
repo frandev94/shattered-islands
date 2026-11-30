@@ -1571,17 +1571,22 @@ fn readopted_topmost_window_is_cleared_on_quit() {
 /// at the start: the returned rect (the whole virtual screen) is what it must be again after a
 /// release.
 fn clip_case(test: &str) -> (Harness, Client, TestWin, Rect, ClipGuard) {
+    let profile = json!({ "process": "testwin.exe", "title": "E2E-CLIP", "island": RIGHT, "clip_cursor": true });
+    clip_case_for(test, profile, "E2E-CLIP")
+}
+
+/// [`clip_case`] with the given `profile`, which must match a testwin titled `title`.
+fn clip_case_for(
+    test: &str,
+    profile: Value,
+    title: &str,
+) -> (Harness, Client, TestWin, Rect, ClipGuard) {
     let guard = ClipGuard;
     let baseline = current_clip();
     assert_eq!(baseline, virtual_screen(), "setup: the cursor starts free");
     let mut h = Harness::new(test);
-    h.write_profiles(
-        &json!({ "version": 2, "profiles": [
-            { "process": "testwin.exe", "title": "E2E-CLIP", "island": RIGHT, "clip_cursor": true },
-        ]})
-        .to_string(),
-    );
-    let w = h.testwin(&["--preset", "notepad", "--title", "E2E-CLIP"]);
+    h.write_profiles(&json!({ "version": 2, "profiles": [profile] }).to_string());
+    let w = h.testwin(&["--preset", "notepad", "--title", title]);
     let mut c = h.start_resident();
     wait_managed(&mut c, &w);
     (h, c, w, baseline, guard)
@@ -1632,6 +1637,41 @@ fn clip_cursor_follows_the_foreground_window() {
 
     bring_to_foreground(w.hwnd);
     wait_clipped_to_client(&w);
+    expect_restored(&mut c, &w);
+    wait_free(baseline);
+}
+
+/// Creates real windows (resident + testwin); see module docs. Meant for the CI runner.
+///
+/// A client area hanging off the virtual screen is recorded as the part Windows keeps, so
+/// `state.json` always matches `GetClipCursor`.
+#[test]
+#[ignore = "creates real windows; see module docs"]
+fn clip_of_a_window_crossing_the_screen_edge_is_recorded_as_set() {
+    let profile = json!({ "process": "testwin.exe", "title": "E2E-CLIP-EDGE",
+        "offsets": { "right": 300, "bottom": 300 }, "clip_cursor": true });
+    let (h, mut c, w, baseline, _guard) = clip_case_for(
+        "clip_of_a_window_crossing_the_screen_edge_is_recorded_as_set",
+        profile,
+        "E2E-CLIP-EDGE",
+    );
+    bring_to_foreground(w.hwnd);
+    wait_until("the cursor to be confined", TITLE_WAIT, || {
+        current_clip() != baseline
+    });
+    let stored = StateStore::open(h.state_path())
+        .load()
+        .expect("state.json while confined");
+    assert_eq!(stored.cursor_clipped, Some(current_clip()));
+    let client = client_screen(w.hwnd);
+    let screen = virtual_screen();
+    if client.left < screen.left
+        || client.top < screen.top
+        || client.right > screen.right
+        || client.bottom > screen.bottom
+    {
+        assert_ne!(current_clip(), client, "the clip is trimmed to the screen");
+    }
     expect_restored(&mut c, &w);
     wait_free(baseline);
 }

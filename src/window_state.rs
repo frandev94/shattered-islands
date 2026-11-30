@@ -146,11 +146,18 @@ pub fn should_clear_topmost(made_topmost: bool, orig_exstyle: u32) -> bool {
 }
 
 /// The rect the cursor must be confined to, if any: the window's `client` area (screen
-/// coordinates) when `wanted` (the foreground window is managed and its profile has
-/// `clip_cursor`) and its `placed` (no delayed style pass pending). An empty client area, such
-/// as a minimized window's, cannot confine anything.
-pub fn clip_target(wanted: bool, placed: bool, client: Rect) -> Option<Rect> {
-    (wanted && placed && client.width() > 0 && client.height() > 0).then_some(client)
+/// coordinates) trimmed to the virtual `screen` (what Windows keeps of it), when `wanted` (the
+/// foreground window is managed and its profile has `clip_cursor`) and its `placed` (no delayed
+/// style pass pending). An empty result, such as a minimized window's client area or one fully
+/// off the screen, cannot confine anything.
+pub fn clip_target(wanted: bool, placed: bool, client: Rect, screen: Rect) -> Option<Rect> {
+    let r = Rect {
+        left: client.left.max(screen.left),
+        top: client.top.max(screen.top),
+        right: client.right.min(screen.right),
+        bottom: client.bottom.min(screen.bottom),
+    };
+    (wanted && placed && r.width() > 0 && r.height() > 0).then_some(r)
 }
 
 #[cfg(test)]
@@ -272,16 +279,52 @@ mod tests {
     #[test]
     fn clip_target_needs_the_wanted_flag_and_a_placed_window() {
         let client = R(100, 50, 1380, 770);
-        assert_eq!(clip_target(true, true, client), Some(client));
-        assert_eq!(clip_target(false, true, client), None);
-        assert_eq!(clip_target(true, false, client), None);
-        assert_eq!(clip_target(false, false, client), None);
+        assert_eq!(clip_target(true, true, client, SCREEN), Some(client));
+        assert_eq!(clip_target(false, true, client, SCREEN), None);
+        assert_eq!(clip_target(true, false, client, SCREEN), None);
+        assert_eq!(clip_target(false, false, client, SCREEN), None);
+    }
+
+    const SCREEN: Rect = Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    #[test]
+    fn clip_target_trims_to_the_virtual_screen() {
+        let t = |client, screen| clip_target(true, true, client, screen);
+        let inside = R(100, 50, 1380, 770);
+        assert_eq!(t(inside, SCREEN), Some(inside));
+        assert_eq!(t(R(-100, 50, 500, 500), SCREEN), Some(R(0, 50, 500, 500)));
+        assert_eq!(t(R(100, -80, 500, 500), SCREEN), Some(R(100, 0, 500, 500)));
+        assert_eq!(
+            t(R(100, 50, 2500, 500), SCREEN),
+            Some(R(100, 50, 1920, 500))
+        );
+        assert_eq!(
+            t(R(100, 50, 500, 1500), SCREEN),
+            Some(R(100, 50, 500, 1080))
+        );
+        let left_screen = R(-1920, 0, 1920, 1080);
+        assert_eq!(
+            t(R(-2000, 100, -1000, 500), left_screen),
+            Some(R(-1920, 100, -1000, 500))
+        );
+        assert_eq!(t(R(2000, 0, 2600, 500), SCREEN), None, "fully off");
+        assert_eq!(t(R(1920, 0, 2600, 500), SCREEN), None, "touching the edge");
+        assert_eq!(
+            t(R(0, 1080, 500, 1500), SCREEN),
+            None,
+            "touching the bottom"
+        );
     }
 
     #[test]
     fn clip_target_refuses_an_empty_client_area() {
         for empty in [R(5, 5, 5, 50), R(5, 5, 50, 5), R(9, 9, 3, 3), R(0, 0, 0, 0)] {
-            assert_eq!(clip_target(true, true, empty), None, "{empty:?}");
+            assert_eq!(clip_target(true, true, empty, SCREEN), None, "{empty:?}");
         }
     }
 }

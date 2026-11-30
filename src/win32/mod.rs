@@ -27,10 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
     GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, KillTimer, MONITORINFOF_PRIMARY, PostMessageW,
-    RegisterClassW, SET_WINDOW_POS_FLAGS, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WNDCLASSW,
+    IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, PostMessageW, RegisterClassW,
+    SET_WINDOW_POS_FLAGS, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
 };
 use windows::core::{BOOL, PWSTR, w};
 
@@ -220,8 +219,39 @@ pub fn set_topmost(h: HWND, on: bool) -> Result<()> {
     .map_err(|e| call_err("SetWindowPos", e))
 }
 
-// The cursor clip. Under `cfg(test)` these four calls (and `foreground_window`) read and write
-// the in-memory [`fake`] desktop instead, so a unit test can never confine the real cursor.
+// The cursor clip. Under `cfg(test)` these calls (and `foreground_window`, `virtual_screen`) read
+// and write the in-memory [`fake`] desktop instead, so a unit test can never confine the real
+// cursor.
+
+/// The bounding rectangle of all monitors, in physical pixels (the process is PerMonitorV2):
+/// what Windows trims a `ClipCursor` rect to.
+#[cfg(not(test))]
+pub fn virtual_screen() -> Rect {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    // SAFETY: plain queries.
+    let (x, y, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    Rect {
+        left: x,
+        top: y,
+        right: x.saturating_add(w),
+        bottom: y.saturating_add(h),
+    }
+}
+
+#[cfg(test)]
+pub fn virtual_screen() -> Rect {
+    fake::with(|d| d.screen)
+}
 
 /// The foreground window (a null handle when there is none).
 #[cfg(not(test))]
@@ -623,7 +653,9 @@ pub fn post_message_lparam(h: HWND, msg: u32, wparam: usize, lparam: isize) -> R
 }
 
 /// One-shot-by-convention timer: the owner kills it when `WM_TIMER` arrives.
+#[cfg(not(test))]
 pub fn set_timer(h: HWND, id: usize, delay_ms: u32) -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::SetTimer;
     // SAFETY: plain FFI call; no timer callback is installed.
     if unsafe { SetTimer(Some(h), id, delay_ms, None) } == 0 {
         return Err(call_err("SetTimer", windows::core::Error::from_thread()));
@@ -631,9 +663,28 @@ pub fn set_timer(h: HWND, id: usize, delay_ms: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub fn set_timer(_h: HWND, id: usize, delay_ms: u32) -> Result<()> {
+    fake::with(|d| {
+        d.timer_sets.push(id);
+        d.timers.insert(id, delay_ms)
+    });
+    Ok(())
+}
+
+#[cfg(not(test))]
 pub fn kill_timer(h: HWND, id: usize) {
+    use windows::Win32::UI::WindowsAndMessaging::KillTimer;
     // SAFETY: plain FFI call; killing an unknown timer only fails harmlessly.
     let _ = unsafe { KillTimer(Some(h), id) };
+}
+
+#[cfg(test)]
+pub fn kill_timer(_h: HWND, id: usize) {
+    fake::with(|d| {
+        d.timer_kills.push(id);
+        d.timers.remove(&id)
+    });
 }
 
 /// Takes the per-user single-instance mutex of instance `suffix` (already validated, see
