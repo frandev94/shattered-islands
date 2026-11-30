@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-11-30
+
+### 🚀 Features
+
+- [**breaking**] Rename the product to Shattered Islands
+
 ## [0.2.17] - 2026-11-30
 
 ### 🚀 Features
