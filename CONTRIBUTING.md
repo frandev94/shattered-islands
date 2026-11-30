@@ -8,7 +8,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first (processes, modules, invariants) a
 Windows, x86_64 MSVC. `rust-toolchain.toml` pins the channel (`1.100.0`) with `rustfmt` and `clippy`; rustup
 installs it on first use. The crate is Rust 2024 edition.
 
-The Windows manifest (asInvoker, PerMonitorV2, Common Controls and SegmentHeap) is provided by `gpui-pre` through `gpui-kit`; the project has no `build.rs` or `app.manifest` of its own, because a second one collides with the embedded resource at link time.
+The Windows manifest (asInvoker, PerMonitorV2, Common Controls and SegmentHeap) is provided by `gpui-pre` through `gpui-kit`; the project's `build.rs` links only the app icon (`assets/icon/shattered-islands.rc`), never an `app.manifest`, because a second manifest collides with the embedded one at link time.
 
 ## Commands
 
@@ -120,6 +120,21 @@ Flags, as they appear in the code:
 - `--client WxH` (default 1280x720, in the window's DPI space), `--pos X,Y` (default 100,100), `--delay MS` (default 1500; only used by `late-frame`), `--title TEXT`, `--late-title MS:TEXT` (changes the title to TEXT after MS milliseconds, as a game that renames its window once it has loaded), `--log PATH`.
 
 The old `--mode` names (`normal`, `fixed`, `revert-style`, `force-size`, `warscape`, `late-frame`) still work.
+
+## Regenerating the app icon
+
+The icon sources are `assets/icon/shattered-islands.svg` (32 px and up) and `assets/icon/shattered-islands-small.svg`
+(hand-drawn on a 16-unit grid, used for 16, 20 and 24 px). `assets/icon/shattered-islands.ico` is generated from them;
+never edit it by hand. After changing an SVG:
+
+```text
+uv run scripts/make_icon.py                  # rewrite the .ico (identical bytes on every run)
+uv run scripts/make_icon.py --check          # exit 1 if the committed .ico differs from the SVGs
+uv run scripts/make_icon.py --preview DIR    # PNGs of every size on dark and light, plus DIR\sheet.png
+```
+
+`--preview` refuses a folder inside the repository; use a temporary one. Look at `sheet.png` at 16, 20 and 24 px before
+committing: the three tiles must stay distinct on both backgrounds.
 
 ## Code rules
 

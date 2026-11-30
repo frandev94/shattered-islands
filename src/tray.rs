@@ -67,25 +67,9 @@ fn toggle_autostart() -> Result<(), win32::Win32Error> {
 
 const TOOLTIP: &str = "Shattered Islands";
 
-/// Two-colour 32x32 square with a diagonal "crack".
-fn make_icon() -> anyhow::Result<Icon> {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let crack = (x as i32 - y as i32).abs() <= 1;
-            let px: [u8; 4] = if crack {
-                [255, 255, 255, 255]
-            } else if x < N / 2 {
-                [30, 120, 220, 255]
-            } else {
-                [20, 40, 80, 255]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    Ok(Icon::from_rgba(rgba, N, N)?)
-}
+/// ICON id in `assets/icon/shattered-islands.rc` (linked by `build.rs`); GPUI loads the same id
+/// for the panel window.
+const APP_ICON: u16 = 1;
 
 type BuiltMenu = (Menu, HashMap<MenuId, TrayCommand>, CheckMenuItem);
 
@@ -152,7 +136,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_tooltip(TOOLTIP)
-            .with_icon(make_icon()?)
+            .with_icon(Icon::from_resource(APP_ICON, None)?)
             .build()?;
         Ok(Tray {
             icon,
@@ -351,6 +335,19 @@ mod tests {
     use tray_icon::dpi::{PhysicalPosition, PhysicalSize};
     use tray_icon::menu::MenuItemKind;
     use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconId};
+
+    #[test]
+    fn app_icon_matches_the_resource_id() {
+        let rc = include_str!("../assets/icon/shattered-islands.rc");
+        let id = rc
+            .lines()
+            .find_map(|l| {
+                let (id, kind) = l.trim().split_once(char::is_whitespace)?;
+                kind.trim_start().starts_with("ICON").then_some(id)
+            })
+            .expect("an ICON line in the .rc");
+        assert_eq!(id.parse::<u16>().expect("a numeric id"), APP_ICON);
+    }
 
     fn labels(menu: &Menu) -> Vec<String> {
         menu.items()
