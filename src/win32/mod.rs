@@ -98,6 +98,14 @@ fn get_long(
 }
 
 pub fn get_styles(h: HWND) -> Result<(u32, u32)> {
+    #[cfg(test)]
+    if fake::with(|d| d.fail_get_styles) {
+        let gone = windows::Win32::Foundation::ERROR_INVALID_WINDOW_HANDLE.to_hresult();
+        return Err(call_err(
+            "GetWindowLongPtrW(GWL_STYLE)",
+            windows::core::Error::from(gone),
+        ));
+    }
     Ok((
         get_long(h, GWL_STYLE, "GetWindowLongPtrW(GWL_STYLE)")?,
         get_long(h, GWL_EXSTYLE, "GetWindowLongPtrW(GWL_EXSTYLE)")?,

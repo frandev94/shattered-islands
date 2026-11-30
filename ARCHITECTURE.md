@@ -87,8 +87,8 @@ not managed and not restored by the user gets its best-matching profile (`profil
 title) if that profile is enabled and the window is not on the ignore list (`profiles::is_ignored`, by
 process and window class, checked only when a profile matched). A rename is ignored when no profile has a title rule (before the
 process is even looked up), and after a rename only a profile with a title rule counts, so
-process-only profiles behave as on show. A window whose automatic apply failed is not retried on its
-title changes, only on its next show or foreground (`auto_failed`). A managed window, including one
+process-only profiles behave as on show. A window whose automatic apply failed, including its delayed
+style pass, is not retried on its title changes, only on its next show or foreground (`auto_failed`). A managed window, including one
 waiting for its `delay_ms`, keeps its profile whatever its title becomes.
 
 **Mouse lock.** The same foreground event (and `EVENT_SYSTEM_MOVESIZEEND`, a guard re-assert, the end of the delayed style pass, a restore, a window that closed) ends in `Engine::sync_clip`, which recomputes from scratch whether the cursor must be clipped: only when the foreground window is a managed window whose profile has `clip_cursor` and whose placement is done, and then to its client area. It never polls and never sleeps; the callbacks stay filter-and-post.
