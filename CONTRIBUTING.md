@@ -160,7 +160,10 @@ Releases are automatic. A push to `main` that touches `src/**`, `locales/**`, `C
 runs `.github/workflows/release.yml`: tests, then a build that picks the next version from the Conventional
 Commits (`git-cliff`, `cliff.toml`), updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, builds
 `borderless-shatter.exe --release --locked`, and a publish job that commits `chore(release): vX.Y.Z`, tags it
-and creates the GitHub release with the exe and its `.sha256`. A release is cut only when the commits since
+and creates the GitHub release with the exe and its `.sha256`. The same release commit updates the Scoop manifest
+`scoop/shattered-islands.json` (`version`, the download URL and the `hash` taken from that `.sha256`), so a Scoop
+install always matches a published release; the `scoop/` path does not start a release by itself.
+A release is cut only when the commits since
 the last tag include a `feat`, `fix`, `perf` or a breaking change (`!` after the type or scope, or a
 `BREAKING CHANGE:` footer); `docs`, `chore`, `test`, `ci`, `build`, `refactor` and `style` accumulate and
 appear in the changelog of the next release. When none qualifies the run ends green with a notice. Do not edit the generated `CHANGELOG.md` sections or tag by hand.
@@ -187,6 +190,10 @@ Use this for a forced version level, or to release docs-only changes.
    run inside `target/release`; `--text` keeps Windows from writing `*` before the name), before
    pushing, so a broken build leaves no tag. Push in one atomic push: `git push --atomic origin main vX.Y.Z`.
    Then `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(git cliff --latest --strip all) target/release/borderless-shatter.exe target/release/borderless-shatter.exe.sha256`.
+8. The manifest needs the hash from step 7, so update it after the release exists: apply the `jq` filter of the
+   "Commit and tag" step in `.github/workflows/release.yml` to `scoop/shattered-islands.json` (version `X.Y.Z`,
+   hash from `target/release/borderless-shatter.exe.sha256`), commit it as `chore(release): scoop manifest vX.Y.Z`
+   and push. A commit that touches only `scoop/` does not start a release.
 
 Never move or delete a pushed tag; a wrong release gets a new release.
 
@@ -203,6 +210,7 @@ Never move or delete a pushed tag; a wrong release gets a new release.
   If the artifact has expired, build from the tag instead: `cargo build --release --locked` on a checkout of
   `vX.Y.Z`, run `sha256sum --text borderless-shatter.exe > borderless-shatter.exe.sha256` inside `target/release`, and attach those files. Then re-run the blocked
   `publish` job, or let the next push release.
+  Until the release exists the manifest on `main` already names it, so `scoop install` fails on the download.
 
 ## Clean-room and licence
 

@@ -44,7 +44,7 @@ flowchart LR
 | `islands.rs` | Layouts and islands to physical rects (edges rounded, not sizes); monitor resolution. |
 | `profiles.rs` | Serde model v2 (layouts, islands, `game_resolution`, title rules, ignore list), v1 migration, matching with precedence (`find`), profile identity (`ProfileKey`), the ignore list (built-in `EXCLUDED` processes and `EXCLUDED_CLASSES`, user `IgnoreEntry` by `IgnoreKey`, `is_ignored`), validation, atomic save, `revision`. |
 | `settings.rs` | `settings.json` (language). |
-| `autostart.rs` | Start at sign-in: the per-user `HKCU\...\Run` value and Task Manager's `StartupApproved` mark. Pure helpers (value name, quoting, blob parsing, classification) plus the registry calls. |
+| `autostart.rs` | Start at sign-in: the per-user `HKCU\...\Run` value and Task Manager's `StartupApproved` mark. Pure helpers (value name, quoting, blob parsing, classification, the Scoop `current` path of a versioned install) plus the registry calls. |
 | `state_store.rs` | `state.json`: what the engine needs to restore windows (and the mouse clip) after an abrupt exit. |
 | `diagnose.rs` | Applies and samples a window to measure whether the game reverts the change. |
 | `watcher.rs` | `SetWinEventHook` on show, foreground and name change (plus per-process location hooks for managed windows); the callback filters and posts. |

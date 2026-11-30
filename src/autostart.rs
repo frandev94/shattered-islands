@@ -1,9 +1,9 @@
 //! Start at sign-in: one per-user value under `HKCU\...\Run` (no admin rights). The registry is the
 //! only source of truth: nothing is copied to `settings.json`, and the panel and the tray both read
 //! it each time they show it. Task Manager's "Disabled" switch lives in `StartupApproved\Run`; the
-//! pure parts (names, quoting, blob parsing, classification) import no `windows` types.
+//! pure parts (names, quoting, blob parsing, classification, Scoop path mapping) import no `windows` types.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
 use windows::Win32::System::Registry::{
@@ -43,6 +43,27 @@ fn command_line(exe: &Path) -> String {
     format!("\"{}\"", exe.display())
 }
 
+/// Scoop keeps each version in `<root>\apps\<app>\<version>\` and points `<root>\apps\<app>\current` at the
+/// newest one. The `current` twin of a versioned Scoop path; `None` for any other path.
+fn scoop_current(exe: &Path) -> Option<PathBuf> {
+    let version = exe.parent()?;
+    let app = version.parent()?;
+    let is = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    if !is(app.parent()?, "apps") || is(version, "current") {
+        return None;
+    }
+    Some(app.join("current").join(exe.file_name()?))
+}
+
+/// The path the Run entry stores for `exe`: the Scoop `current` twin when `exists` confirms it, so the
+/// entry survives `scoop update` (which stops using the old version folder; `scoop cleanup` deletes it);
+/// otherwise `exe` itself.
+fn autostart_exe(exe: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    scoop_current(exe)
+        .filter(|current| exists(current))
+        .unwrap_or_else(|| exe.to_path_buf())
+}
+
 /// `StartupApproved` blob: the first byte is odd when the user disabled the entry.
 fn approved_disabled(blob: &[u8]) -> bool {
     blob.first().is_some_and(|b| b & 1 == 1)
@@ -64,8 +85,11 @@ fn classify(stored: Option<&str>, disabled: bool, exe: &Path) -> Autostart {
     if disabled {
         return Autostart::DisabledByWindows;
     }
-    // Extra arguments after our own path still start this exe, so they count as On.
-    if stored_exe(stored).to_lowercase() == exe.display().to_string().to_lowercase() {
+    // Extra arguments after our own path still start this exe, so they count as On. Under Scoop the
+    // entry may name the `current` twin of this versioned exe: that is the same copy.
+    let stored_path = stored_exe(stored).to_lowercase();
+    let is_stored = |p: &Path| p.display().to_string().to_lowercase() == stored_path;
+    if is_stored(exe) || scoop_current(exe).is_some_and(|current| is_stored(&current)) {
         Autostart::On
     } else {
         Autostart::OnOtherPath(stored_exe(stored).to_owned())
@@ -238,7 +262,11 @@ pub fn status() -> Result<Autostart> {
 pub fn enable() -> Result<()> {
     let name = current_name();
     let exe = std::env::current_exe().map_err(|e| call_err("current_exe", e.into()))?;
-    write_string(RUN_KEY, &name, &command_line(&exe))?;
+    write_string(
+        RUN_KEY,
+        &name,
+        &command_line(&autostart_exe(&exe, Path::exists)),
+    )?;
     delete_value(APPROVED_KEY, &name)
 }
 
@@ -251,11 +279,18 @@ pub fn disable() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use windows::Win32::System::Registry::{REG_DWORD, REG_MULTI_SZ, REG_QWORD};
 
     fn exe() -> PathBuf {
         PathBuf::from(r"C:\Games\Tools\borderless-shatter.exe")
+    }
+
+    fn scoop_versioned() -> PathBuf {
+        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\0.2.16\borderless-shatter.exe")
+    }
+
+    fn scoop_current_path() -> PathBuf {
+        PathBuf::from(r"C:\Users\u\scoop\apps\shattered-islands\current\borderless-shatter.exe")
     }
 
     #[test]
@@ -342,5 +377,63 @@ mod tests {
         assert!(status().is_err());
         assert!(enable().is_err());
         assert!(disable().is_err());
+    }
+
+    #[test]
+    fn scoop_versioned_path_maps_to_its_current_twin() {
+        assert_eq!(
+            scoop_current(&scoop_versioned()),
+            Some(scoop_current_path())
+        );
+        let upper = PathBuf::from(r"D:\Scoop\APPS\Tool\1.0.0\Tool.exe");
+        assert_eq!(
+            scoop_current(&upper),
+            Some(PathBuf::from(r"D:\Scoop\APPS\Tool\current\Tool.exe"))
+        );
+    }
+
+    #[test]
+    fn other_paths_have_no_current_twin() {
+        assert_eq!(scoop_current(&scoop_current_path()), None);
+        assert_eq!(scoop_current(&exe()), None);
+        assert_eq!(scoop_current(Path::new(r"C:\apps\bs.exe")), None);
+        // A nested exe is not the Scoop layout of this app: leave it alone.
+        let nested = r"C:\scoop\apps\bs\1.0.0\bin\bs.exe";
+        assert_eq!(scoop_current(Path::new(nested)), None);
+    }
+
+    #[test]
+    fn run_entry_stores_the_current_path_only_when_it_exists() {
+        let current = scoop_current_path();
+        assert_eq!(autostart_exe(&scoop_versioned(), |p| p == current), current);
+        assert_eq!(
+            autostart_exe(&scoop_versioned(), |_| false),
+            scoop_versioned()
+        );
+        assert_eq!(autostart_exe(&exe(), |_| true), exe());
+    }
+
+    #[test]
+    fn current_entry_is_the_same_copy_as_the_versioned_exe() {
+        let stored = command_line(&scoop_current_path());
+        assert_eq!(
+            classify(Some(&stored), false, &scoop_versioned()),
+            Autostart::On
+        );
+    }
+
+    #[test]
+    fn another_scoop_app_or_an_old_version_is_another_copy() {
+        let other_app = r"C:\Users\u\scoop\apps\other\current\borderless-shatter.exe";
+        assert_eq!(
+            classify(Some(other_app), false, &scoop_versioned()),
+            Autostart::OnOtherPath(other_app.to_owned())
+        );
+        // `scoop update` stops using the old version folder and `scoop cleanup` deletes it: that entry starts an old build or nothing.
+        let old = r"C:\Users\u\scoop\apps\shattered-islands\0.2.15\borderless-shatter.exe";
+        assert_eq!(
+            classify(Some(old), false, &scoop_versioned()),
+            Autostart::OnOtherPath(old.to_owned())
+        );
     }
 }

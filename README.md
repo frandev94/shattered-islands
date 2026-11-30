@@ -31,6 +31,23 @@ flowchart LR
     settings -.->|"read for the language"| cli
 ```
 
+## Install
+
+With [Scoop](https://scoop.sh) (Windows 10/11 x64):
+
+```
+scoop install https://raw.githubusercontent.com/frandev94/shattered-islands/main/scoop/shattered-islands.json
+```
+
+This adds the install folder to your PATH, so `borderless-shatter` runs from any new shell (the real exe, not a shim, so the console behaviour in [`docs/CLI.md`](docs/CLI.md#command-line) applies), and adds a "Shattered Islands" Start menu entry that opens the panel. The manifest lives in this repository and each release updates it, so there is no bucket to add. Scoop checks the downloaded exe against the sha256 in the manifest.
+
+- Update: `scoop update shattered-islands` (or `scoop update *`). Scoop remembers the manifest URL it installed from and reads it again, so the new release is picked up as soon as the manifest on `main` names it.
+- Uninstall: `scoop uninstall shattered-islands`. Your profiles, settings and state in `%APPDATA%\BorderlessShatter` and `%LOCALAPPDATA%\BorderlessShatter` are kept.
+- Quit the program from its tray icon before updating or uninstalling, because Scoop refuses to update or uninstall an app while its program is running ("still running. Close them and try again"). Start it again afterwards.
+- "Start at sign-in" keeps working across updates: under Scoop it stores the version-independent `current` path ([`docs/PANEL.md`](docs/PANEL.md#start-at-sign-in)).
+
+You can also download `borderless-shatter.exe` and its `.sha256` from the [releases page](https://github.com/frandev94/shattered-islands/releases), or build it yourself as below.
+
 ## Requirements and build
 
 - Windows 10/11 x64.

@@ -19,6 +19,8 @@ The panel has a language selector (System, English, Spanish). The choice is stor
 
 A "Start at sign-in" switch in the panel (next to the language selector) and a checkable item in the tray menu start the tray at Windows sign-in. It is off by default, needs no administrator rights, and writes one per-user entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` only when you turn it on; turning it off removes it. The registry is the only record (nothing is stored in `settings.json`), so the panel and the tray always show what Windows has. If the entry points to another copy of the program, the panel says which one; turning it on again makes it start this copy. If you disabled it in Task Manager's Startup tab, the panel says so; turning it on here re-enables it. An instance started with `BORDERLESS_SHATTER_INSTANCE` uses its own entry name.
 
+Installed with Scoop, the program runs from a folder named after its version (`...\apps\shattered-islands\<version>\`), which `scoop update` stops using and `scoop cleanup` deletes. When the version-independent `...\apps\shattered-islands\current\` path exists, the entry stores that path instead, so it keeps starting the program after an update. That `current` path counts as this copy; an entry that names an older version folder shows as another copy, and turning the switch on again repairs it.
+
 ## Version mismatch
 
 If the resident that is running comes from another version (a different IPC protocol), the panel says so in the sidebar and sends it no request until you restart it, the same way the CLI and the MCP server refuse it.

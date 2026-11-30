@@ -8,7 +8,7 @@ name: release
 #   test (read)     fmt, clippy, tests, docs, licenses on the pushed commit; exposes its SHA.
 #   build (read)    version, Cargo.toml/Cargo.lock/CHANGELOG.md, exe and .sha256 from that SHA; uploads them.
 #   publish (write) never compiles: checks the uploaded files hold only the release edits, commits them, tags,
-#                   and only its last step sees the token.
+#                   and only its last step sees the token. The release commit also updates scoop/shattered-islands.json.
 # Only test and build run on Windows runners (the exe is built on Windows).
 on:
   push:
@@ -224,6 +224,17 @@ jobs:
           if added and not added.endswith("\n"):
               fail("CHANGELOG.md's new section runs into the previous first line")
           EOF
+          # The Scoop manifest follows the release: version, URL and the hash of the exe checked above.
+          # jq rewrites only those fields; its 2-space output keeps the rest byte for byte.
+          read -r hash _ < "$d/borderless-shatter.exe.sha256"
+          [[ $hash =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The .sha256 asset does not start with a sha256: $hash"; exit 1; }
+          m=scoop/shattered-islands.json
+          jq --arg v "${V#v}" --arg h "$hash" \
+            '.version = $v | .architecture."64bit".hash = $h | .architecture."64bit".url |= sub("/download/v[^/]+/"; "/download/v" + $v + "/")' \
+            "$m" > "$m.new"
+          mv "$m.new" "$m"
+          git add "$m"
+          git diff --cached --stat
           git commit -m "chore(release): $V"
           git tag -a "$V" -m "borderless-shatter $V"
       # The only step with the write token: no repo or dependency code runs here.
