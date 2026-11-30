@@ -1,12 +1,20 @@
 # Architecture
 
-Shattered Islands is one Windows executable, `shattered-islands.exe`, that makes game windows
-borderless and places them in "islands" (rectangles on a monitor). It is a single Rust crate (library plus
-binary) with no runtime other than the OS.
+Shattered Islands is two Windows executables, the console `shattered-islands.exe` and the GUI
+`shattered-islands-gui.exe`, that make game windows borderless and place them in "islands" (rectangles on a
+monitor). It is a single Rust crate (library plus two binaries) with no runtime other than the OS.
 
 ## Processes
 
-One binary, four roles, chosen by the first argument (`src/main.rs`):
+Two binaries, four roles. `src/main.rs` (console subsystem: shells wait for it and capture its output) and
+`src/bin/shattered-islands-gui.rs` (Windows subsystem in release builds) are one-liners that call
+`shattered_islands::dispatch` with `Launch::SpawnGui` or `Launch::InProcess`. `dispatch` picks the role from the
+first argument: `mcp` always runs in the calling process; with no arguments or `gui`, the console exe starts the
+GUI exe beside it (`gui_exe`, detached) and returns, while the GUI exe runs the role itself; anything else is the
+CLI. The GUI exe also starts itself for `gui` and the resident (`gui::spawn_detached`), and the Run entry of
+start at sign-in names it. Both exes must stay in the same folder; if the GUI exe is missing the console exe
+exits with 1 and `fatal: <path> not found`. `-v`, `--version` and `version` as the first argument print the
+version and need no resident.
 
 | Role | Started by | What it does |
 |---|---|---|
@@ -36,7 +44,7 @@ flowchart LR
 
 | Module | Role |
 |---|---|
-| `main.rs` | Dispatch by subcommand; no logic. |
+| `main.rs`, `bin/shattered-islands-gui.rs` | The two entry points; both call `dispatch` (`lib.rs`), which holds no logic beyond the choice of role. |
 | `tray.rs` | Resident entry (`run`): single-instance mutex, tray icon and menu, the message loop, tooltip status (at most 127 UTF-16 units). |
 | `engine.rs` | Single-threaded owner of managed-window state: captures, applies, restores, plans targets (request beats profile), re-adopts after a crash, answers IPC requests. |
 | `window_state.rs` | Pure style masks and rect math. |

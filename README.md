@@ -14,10 +14,10 @@ Free MIT tool for borderless windows and screen islands on Windows
 
 ```mermaid
 flowchart LR
-    client["MCP client"] -->|"stdio"| mcp["shattered-islands mcp"]
-    panel["Panel: shattered-islands gui"]
-    cli["CLI: shattered-islands subcommands"]
-    resident["Tray resident"]
+    client["MCP client"] -->|"stdio"| mcp["shattered-islands.exe mcp"]
+    panel["Panel: shattered-islands-gui.exe gui"]
+    cli["CLI: shattered-islands.exe subcommands"]
+    resident["Tray resident: shattered-islands-gui.exe"]
     mcp -->|"named pipe"| resident
     panel -->|"named pipe"| resident
     cli -->|"named pipe"| resident
@@ -37,14 +37,14 @@ With [Scoop](https://scoop.sh) (Windows 10/11 x64):
 scoop install https://raw.githubusercontent.com/frandev94/shattered-islands/main/scoop/shattered-islands.json
 ```
 
-This adds the install folder to your PATH, so `shattered-islands` runs from any new shell (the real exe, not a shim, so the console behaviour in [`docs/CLI.md`](docs/CLI.md#command-line) applies), and adds a "Shattered Islands" Start menu entry that opens the panel. The manifest lives in this repository and each release updates it, so there is no bucket to add. Scoop checks the downloaded exe against the sha256 in the manifest.
+This gives you the `shattered-islands` command in any new shell (a Scoop shim of the console exe `shattered-islands.exe`, see [`docs/CLI.md`](docs/CLI.md#command-line)) and a "Shattered Islands" Start menu entry that opens the panel through `shattered-islands-gui.exe`. The manifest lives in this repository and each release updates it, so there is no bucket to add. Scoop checks both downloaded exes against the sha256 values in the manifest.
 
 - Update: `scoop update shattered-islands` (or `scoop update *`). Scoop remembers the manifest URL it installed from and reads it again, so the new release is picked up as soon as the manifest on `main` names it.
 - Uninstall: `scoop uninstall shattered-islands`. Your profiles, settings and state in `%APPDATA%\ShatteredIslands` and `%LOCALAPPDATA%\ShatteredIslands` are kept.
 - Quit the program from its tray icon before updating or uninstalling, because Scoop refuses to update or uninstall an app while its program is running ("still running. Close them and try again"). Start it again afterwards.
 - "Start at sign-in" keeps working across updates: under Scoop it stores the version-independent `current` path ([`docs/PANEL.md`](docs/PANEL.md#start-at-sign-in)).
 
-You can also download `shattered-islands.exe` and its `.sha256` from the [releases page](https://github.com/frandev94/shattered-islands/releases), or build it yourself as below.
+You can also download `shattered-islands.exe` (console: CLI and MCP), `shattered-islands-gui.exe` (tray and panel) and their `.sha256` files from the [releases page](https://github.com/frandev94/shattered-islands/releases), or build them yourself as below. Keep the two exes in the same folder: the console exe starts the GUI exe beside it.
 
 ## Upgrading from Borderless Shatter
 
@@ -52,7 +52,7 @@ Shattered Islands is the new name of Borderless Shatter. Starting it for the fir
 
 - **Your data is copied once.** `%APPDATA%\BorderlessShatter` and `%LOCALAPPDATA%\BorderlessShatter` are copied to `%APPDATA%\ShatteredIslands` and `%LOCALAPPDATA%\ShatteredIslands`. The old folders are left as they are, plus a `MIGRATED.txt` note; you may delete them. The copy happens only while the old version is not running, and only if the new data folder does not exist yet. If it already does (for example because the panel saved a setting while the old version was still running), nothing is copied; the old folder stays intact, and you can copy `profiles.json` from it by hand.
 - **Quit the old version first.** From its tray icon. While it runs, Shattered Islands does not start beside it: the tray, the CLI, the panel and MCP all say that an older version is running.
-- **Start at sign-in is moved.** After updating, start Shattered Islands once (from the Start menu or `shattered-islands.exe`): the old entry is then replaced by one named "Shattered Islands". Until you do, nothing starts at sign-in.
+- **Start at sign-in is moved.** After updating, start Shattered Islands once (from the Start menu or `shattered-islands-gui.exe`): the old entry is then replaced by one named "Shattered Islands" that starts the GUI exe. Until you do, nothing starts at sign-in.
 - **The old environment variables still work, with a warning.** `BORDERLESS_SHATTER_INSTANCE` and `BORDERLESS_SHATTER_LANG` are read when the `SHATTERED_ISLANDS_*` ones are not set; they are kept for 3 releases.
 - **Update your MCP configs.** Point them at `shattered-islands.exe` and use the server name `shattered-islands`.
 
@@ -65,12 +65,12 @@ Shattered Islands is the new name of Borderless Shatter. Starting it for the fir
 cargo build --release
 ```
 
-The executable ends up in `target\release\shattered-islands.exe`. Build notes are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+The executables end up in `target\release\`: `shattered-islands.exe` (console) and `shattered-islands-gui.exe`. Build notes are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Usage
 
-1. Run `shattered-islands.exe`. The icon appears in the tray.
-2. Double-click the icon, or choose "Open panel", to open the panel (the subcommand `shattered-islands gui`, a separate process that talks to the resident process through the named pipe). A left click on the icon does nothing; a right click opens the menu.
+1. Run `shattered-islands-gui.exe` (or `shattered-islands.exe` with no arguments, which starts it and returns). The icon appears in the tray.
+2. Double-click the icon, or choose "Open panel", to open the panel (`shattered-islands-gui.exe gui`, a separate process that talks to the resident process through the named pipe). A left click on the icon does nothing; a right click opens the menu.
 3. Create or edit profiles in the panel, or in [`profiles.json`](docs/PROFILES.md#profiles) followed by "Reload profiles".
 4. When a window of a process with a profile opens, its frame is removed and it is fitted to its monitor or island.
 
@@ -103,17 +103,17 @@ Fields, window title rules, the ignore list, unknown fields and the data files a
 
 ## MCP server
 
-`shattered-islands mcp` serves the Model Context Protocol over stdio, with one tool per pipe method. Register it in your MCP client with the path of the release executable, for example in `mcp.json`:
+`shattered-islands.exe mcp` serves the Model Context Protocol over stdio, with one tool per pipe method. Register it in your MCP client with the path of the release executable, for example in `mcp.json`:
 
 ```json
 { "mcpServers": { "shattered-islands": { "type": "stdio", "command": "C:\\path\\to\\shattered-islands.exe", "args": ["mcp"] } } }
 ```
 
-Other clients take the same two values: `"command"` and `"args": ["mcp"]`. Prefer the release build; the debug build opens a console window unless the client starts it without one. Details in [`docs/CLI.md`](docs/CLI.md).
+Other clients take the same two values: `"command"` and `"args": ["mcp"]`. `shattered-islands.exe` is a console program, which is what stdio clients expect. An MCP client that is itself a GUI process may show a console window for it; `shattered-islands-gui.exe mcp` runs the same server without one. Details in [`docs/CLI.md`](docs/CLI.md).
 
 ## Command line
 
-`shattered-islands <subcommand> [--pretty]` talks to the running resident and prints JSON; subcommands, window selector, exit codes and PowerShell/`cmd` notes are in [`docs/CLI.md`](docs/CLI.md#command-line).
+`shattered-islands <subcommand> [--pretty]` talks to the running resident and prints JSON, and `shattered-islands -v` prints the version; subcommands, window selector, exit codes and shell notes are in [`docs/CLI.md`](docs/CLI.md#command-line).
 
 ## Known limitations
 
@@ -122,7 +122,6 @@ Other clients take the same two values: `"command"` and `"args": ["mcp"]`. Prefe
 - While the program is not running, modified windows stay without a frame; at the next start it re-adopts them from `state.json` and can restore them.
 - Only tested with one monitor. `list_islands` skips layouts whose monitor is disconnected; the panel shows them as unavailable.
 - The CLI cannot start the resident; the MCP server can.
-- A release-build CLI does not make the shell wait for it; see the PowerShell and `cmd /c` forms in [`docs/CLI.md`](docs/CLI.md#command-line). A console shim executable is planned.
 
 ## Roadmap
 
@@ -142,7 +141,7 @@ The goal is "islands", named rectangles on the monitor, to split a 32:9 screen i
 - [ ] [Feature parity with the leading borderless tool, then go further](https://github.com/frandev94/shattered-islands/issues/70)
 - [ ] [Keyboard shortcuts to send the active window to an island](https://github.com/frandev94/shattered-islands/issues/31)
 - [ ] [Per-game settings](https://github.com/frandev94/shattered-islands/issues/32)
-- [ ] [Console shim for the CLI](https://github.com/frandev94/shattered-islands/issues/33)
+- [x] [Console exe for the CLI](https://github.com/frandev94/shattered-islands/issues/33)
 - [ ] [Container window with `SetParent`, only if needed](https://github.com/frandev94/shattered-islands/issues/34)
 - [x] [Product rename](https://github.com/frandev94/shattered-islands/issues/13)
 - [ ] [Tray icon in the panel palette](https://github.com/frandev94/shattered-islands/issues/30)

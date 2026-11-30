@@ -2,7 +2,7 @@
 //! forwarded unchanged to the resident over the named pipe. stdout carries only MCP messages;
 //! logs go to stderr. The resident is started on the first `tools/call` that finds no pipe.
 
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -11,10 +11,6 @@ use rmcp::model::{CallToolResult, ContentBlock, MetaObject};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
-use windows::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
 
 use crate::ipc::pipe::Client;
 use crate::ipc::{self, CallError, IpcError};
@@ -236,7 +232,6 @@ fn starts_resident(e: &IpcError) -> bool {
 /// `Err` = the start failed; `Ok(Err)` = a pipe exists now but could not be used.
 fn connect_or_start() -> Result<Result<(Client, bool), IpcError>, String> {
     static STARTING: Mutex<()> = Mutex::new(());
-    static STD_NOT_INHERITABLE: Once = Once::new();
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     match Client::connect(Duration::ZERO) {
         Ok(c) => return Ok(Ok((c, false))),
@@ -247,32 +242,17 @@ fn connect_or_start() -> Result<Result<(Client, bool), IpcError>, String> {
         return Err("an older version (Borderless Shatter) is running; quit it first".into());
     }
     eprintln!("shattered-islands mcp: no resident is running; starting it");
-    STD_NOT_INHERITABLE.call_once(clear_std_inherit);
     // Only the OS error code goes into the tool text: the OS message is localized and unstable.
-    crate::gui::spawn_detached(&[]).map_err(|e| match e.raw_os_error() {
-        Some(n) => format!("os error {n}"),
-        None => e.kind().to_string(),
+    crate::gui::spawn_detached(&[]).map_err(|e| match (e.kind(), e.raw_os_error()) {
+        (std::io::ErrorKind::NotFound, _) => format!(
+            "{} not found",
+            crate::gui_exe().map_or_else(|_| crate::GUI_EXE.into(), |p| p.display().to_string())
+        ),
+        (_, Some(n)) => format!("os error {n}"),
+        (kind, None) => kind.to_string(),
     })?;
     let client = Client::connect(START_TIMEOUT).map_err(|e| e.to_string())?;
     Ok(Ok((client, true)))
-}
-
-/// The long-lived resident must not inherit the MCP client's stdio pipes, or the client would
-/// never see EOF after `mcp` exits.
-fn clear_std_inherit() {
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        // SAFETY: GetStdHandle only reads this process's standard handle table.
-        let Ok(handle) = (unsafe { GetStdHandle(which) }) else {
-            continue;
-        };
-        // SAFETY: `handle` is one of our own standard handles, open for the life of the process;
-        // only its inherit flag changes.
-        if let Err(e) =
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
-        {
-            eprintln!("shattered-islands mcp: SetHandleInformation: {e}");
-        }
-    }
 }
 
 /// Serve MCP over stdin/stdout until the client closes stdin.

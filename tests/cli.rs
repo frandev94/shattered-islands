@@ -5,8 +5,9 @@
 mod common;
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{FRAME_BITS, Harness, island_rect, snap};
 use serde_json::Value;
@@ -178,6 +179,149 @@ fn cli_exit_codes_without_resident() {
         !h.pipe_reachable(Duration::ZERO),
         "the CLI must never start the resident"
     );
+}
+
+#[test]
+fn cli_version_needs_no_resident() {
+    let h = Harness::new("cli_version_needs_no_resident");
+    let want = format!("shattered-islands {}\n", env!("CARGO_PKG_VERSION"));
+    for arg in ["--version", "-v", "version"] {
+        let o = cli(&h, &[arg]);
+        assert_eq!(code(&o), 0, "{arg}: {}", stderr(&o));
+        assert_eq!(out(&o), want, "{arg}");
+        assert!(o.stderr.is_empty(), "{arg}: {}", stderr(&o));
+
+        // An invalid instance value is a usage error for every other command, never for this one.
+        let mut cmd = h.command(&[arg]);
+        cmd.env("SHATTERED_ISLANDS_INSTANCE", "not valid!");
+        let o = run(cmd);
+        assert_eq!(code(&o), 0, "{arg} with a bad instance: {}", stderr(&o));
+        assert_eq!(out(&o), want, "{arg} with a bad instance");
+    }
+    assert!(
+        !h.pipe_reachable(Duration::ZERO),
+        "version starts no resident"
+    );
+}
+
+#[test]
+fn cli_version_is_only_the_first_argument() {
+    let h = Harness::new("cli_version_is_only_the_first_argument");
+    let o = cli(&h, &["list-islands", "--version"]);
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn cli_usage_lists_the_version_flag() {
+    for (catalog, line) in [
+        (
+            EN_CLI,
+            "  help, --help\n  -v, --version   Print the version and exit.\n",
+        ),
+        (
+            ES_CLI,
+            "  help, --help\n  -v, --version   Muestra la versi\u{f3}n y termina.\n",
+        ),
+    ] {
+        assert!(catalog_usage(catalog).contains(line), "{line:?}");
+    }
+}
+
+/// A copy of the console exe with no GUI exe beside it must refuse to start one: the test never
+/// starts the real resident or panel.
+#[test]
+fn console_exe_without_its_gui_exe_fails_instead_of_starting_it() {
+    let h = Harness::new("console_exe_without_its_gui_exe");
+    let dir = h.console_copy("solo");
+    let want = dir.join("shattered-islands-gui.exe");
+    for args in [&[][..], &["gui"]] {
+        let o = run(h.command_in(&dir, args));
+        assert_eq!(code(&o), 1, "{args:?}");
+        let err = stderr(&o);
+        let shown = err
+            .strip_prefix("fatal: ")
+            .and_then(|s| s.strip_suffix(" not found\n"));
+        // Compared as paths: a CARGO_TARGET_DIR with `/` keeps them in CARGO_BIN_EXE_*, not in
+        // the exe's own current_exe().
+        assert_eq!(
+            shown.map(Path::new),
+            Some(want.as_path()),
+            "{args:?}: {err:?}"
+        );
+        assert!(o.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!h.pipe_reachable(Duration::ZERO), "no resident was started");
+}
+
+/// The console exe hands off to the GUI exe and returns: the GUI exe must not inherit the
+/// caller's stdout/stderr pipes, or a captured run would wait for the resident to quit.
+#[test]
+fn console_exe_does_not_leak_its_stdio_to_the_gui_exe() {
+    let h = Harness::new("console_exe_does_not_leak_stdio");
+    let dir = h.console_copy("standin");
+    h.standin_gui(&dir);
+    for (n, args) in [&[][..], &["gui"]].into_iter().enumerate() {
+        let pid_file = dir.join(format!("standin-{n}.pid"));
+        let mut cmd = h.command_in(&dir, args);
+        cmd.env("SI_STANDIN_PID_FILE", &pid_file);
+        let started = Instant::now();
+        let o = run(cmd);
+        let took = started.elapsed();
+        h.track_standin(&pid_file);
+        assert_eq!(code(&o), 0, "{args:?}: {}", stderr(&o));
+        assert!(
+            took < Duration::from_secs(8),
+            "{args:?}: a captured run waited {took:?} for the GUI exe to exit"
+        );
+    }
+}
+
+/// Everything else on the console exe is the CLI, even without a GUI exe beside it.
+#[test]
+fn console_exe_runs_the_cli_for_other_arguments() {
+    let h = Harness::new("console_exe_runs_the_cli");
+    let dir = h.console_copy("solo");
+    let o = run(h.command_in(&dir, &["help"]));
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(out(&o).trim_end(), catalog_usage(EN_CLI).trim_end());
+    let o = run(h.command_in(&dir, &["list-islands"]));
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(stderr(&o).contains(&catalog_text(EN_CLI, "cli.error.not_running")));
+}
+
+/// A GUI exe that cannot be started is reported with the OS error, not as missing.
+#[test]
+fn console_exe_reports_a_gui_exe_that_cannot_start() {
+    let h = Harness::new("console_exe_reports_a_broken_gui_exe");
+    let dir = h.console_copy("solo");
+    std::fs::write(dir.join("shattered-islands-gui.exe"), b"not a program").expect("fake exe");
+    for args in [&[][..], &["gui"]] {
+        let o = run(h.command_in(&dir, args));
+        assert_eq!(code(&o), 1, "{args:?}");
+        // Which OS error depends on the Windows build; it is never "not found": the file exists.
+        let err = stderr(&o);
+        assert!(
+            err.starts_with("fatal: os error ") && err.ends_with('\n'),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("not found"), "{args:?}: {err}");
+    }
+}
+
+/// The GUI exe keeps the CLI for other arguments (its own `--version` included).
+#[test]
+fn gui_exe_runs_the_cli_for_other_arguments() {
+    let h = Harness::new("gui_exe_runs_the_cli");
+    let o = run(h.gui_command(&["--version"]));
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(
+        out(&o),
+        format!("shattered-islands {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let o = run(h.gui_command(&["list-islands"]));
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(!h.pipe_reachable(Duration::ZERO), "no resident was started");
 }
 
 #[test]

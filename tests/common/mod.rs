@@ -540,11 +540,21 @@ impl Harness {
         fs::write(path, text).expect("write profiles.json");
     }
 
-    /// `shattered-islands.exe <args>` with this harness' isolation (`APPDATA`, `LOCALAPPDATA`,
-    /// `SHATTERED_ISLANDS_INSTANCE`), `CREATE_NO_WINDOW` and a null stdin; not spawned. Usable
-    /// without a resident. Register what it spawns with [`Harness::track_pid`].
+    /// `shattered-islands.exe <args>` (the console exe: CLI and MCP) with this harness' isolation
+    /// (`APPDATA`, `LOCALAPPDATA`, `SHATTERED_ISLANDS_INSTANCE`), `CREATE_NO_WINDOW` and a null
+    /// stdin; not spawned. Usable without a resident. Register what it spawns with
+    /// [`Harness::track_pid`].
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_shattered-islands"));
+        self.command_for(env!("CARGO_BIN_EXE_shattered-islands"), args)
+    }
+
+    /// Like [`Harness::command`] for `shattered-islands-gui.exe` (the resident and the panel).
+    pub fn gui_command(&self, args: &[&str]) -> Command {
+        self.command_for(env!("CARGO_BIN_EXE_shattered-islands-gui"), args)
+    }
+
+    fn command_for(&self, exe: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Command {
+        let mut cmd = Command::new(exe);
         cmd.args(args)
             .env("APPDATA", self.dir.join("appdata"))
             .env("LOCALAPPDATA", self.dir.join("local"))
@@ -552,6 +562,51 @@ impl Harness {
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null());
         cmd
+    }
+
+    /// A private copy of the console exe in `<harness dir>/<tag>`, with no GUI exe beside it (the
+    /// test then never starts the real one); returns that directory.
+    pub fn console_copy(&self, tag: &str) -> PathBuf {
+        let dir = self.dir.join(tag);
+        fs::create_dir_all(&dir).expect("create the copy dir");
+        fs::copy(
+            env!("CARGO_BIN_EXE_shattered-islands"),
+            dir.join("shattered-islands.exe"),
+        )
+        .expect("copy the console exe");
+        dir
+    }
+
+    /// [`Harness::command`] for the console exe copied into `dir` by [`Harness::console_copy`].
+    pub fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
+        self.command_for(dir.join("shattered-islands.exe"), args)
+    }
+
+    /// Copies `examples/standin.exe` (built by `cargo build --examples`) to
+    /// `<dir>/shattered-islands-gui.exe`: a GUI exe that opens no window and sleeps 15 s.
+    pub fn standin_gui(&self, dir: &Path) {
+        let exe = profile_dir().join("examples").join("standin.exe");
+        assert!(
+            exe.exists(),
+            "{} is missing: run `cargo build --examples` first",
+            exe.display()
+        );
+        fs::copy(&exe, dir.join("shattered-islands-gui.exe")).expect("copy the stand-in GUI exe");
+    }
+
+    /// Tracks (so the guard stops it) the stand-in that wrote its PID to `file`; waits for it.
+    pub fn track_standin(&self, file: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(pid) = fs::read_to_string(file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                return self.track_pid(pid);
+            }
+            assert!(Instant::now() < deadline, "the stand-in never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Makes the guard stop process `pid` like its own resident (`WM_QUIT` to each GUI thread,
@@ -576,11 +631,11 @@ impl Harness {
         assert!(self.resident.is_none(), "a resident is already running");
         let log = self.log_file("resident");
         let child = self
-            .command(&[])
+            .gui_command(&[])
             .stdout(Stdio::from(log.try_clone().expect("clone log")))
             .stderr(Stdio::from(log))
             .spawn()
-            .expect("start the resident (shattered-islands.exe)");
+            .expect("start the resident (shattered-islands-gui.exe)");
         self.track(child.id());
         self.resident = Some(child);
         self.connect()
@@ -650,7 +705,7 @@ impl Harness {
     pub fn second_instance_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
         let log = self.log_file("second");
         let mut child = self
-            .command(&[])
+            .gui_command(&[])
             .stdout(Stdio::from(log.try_clone().expect("clone log")))
             .stderr(Stdio::from(log))
             .spawn()

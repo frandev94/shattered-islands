@@ -37,6 +37,8 @@ pub fn usage() -> Cow<'static, str> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Parsed {
     Help,
+    /// `-v`, `--version` or `version` as the first argument.
+    Version,
     Call(Invocation),
 }
 
@@ -92,8 +94,17 @@ const PROFILES_SET: Spec = &[("--expected-revision", true)];
 /// Flag → value (`""` for boolean flags). Sorted, so validation order ignores argument order.
 type Flags<'a> = BTreeMap<&'static str, &'a str>;
 
+/// `-v`, `--version` and `version` print the version when they come first.
+fn is_version(args: &[String]) -> bool {
+    args.first()
+        .is_some_and(|a| matches!(a.as_str(), "-v" | "--version" | "version"))
+}
+
 /// Command line (without the program name) → IPC request. Pure apart from `read_body`.
 pub fn parse(args: &[String], read_body: ReadBody) -> Result<Parsed, String> {
+    if is_version(args) {
+        return Ok(Parsed::Version);
+    }
     if args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "--help") {
         return Ok(Parsed::Help);
     }
@@ -448,8 +459,9 @@ fn call(inv: &Invocation) -> Outcome {
     }
 }
 
-/// Release builds are GUI-subsystem: run from a console without redirection they start with no
-/// standard handles, so borrow the parent's console. AttachConsole replaces only NULL handles
+/// The console exe always has its standard handles; the GUI exe is GUI-subsystem in release builds
+/// (it also runs the CLI for other arguments): run from a console without redirection it starts
+/// with none, so borrow the parent's console. AttachConsole replaces only NULL handles
 /// when the parent redirected any (STARTF_USESTDHANDLES), so `> f.json` and pipes keep working.
 fn attach_parent_console() {
     let missing = |which: STD_HANDLE| {
@@ -490,11 +502,19 @@ fn check_instance(suffix: Result<Option<String>, InvalidInstance>) -> Result<(),
 pub fn run(args: Vec<OsString>) -> i32 {
     attach_parent_console();
     crate::i18n::init();
-    let parsed = check_instance(instance_suffix())
-        .and_then(|()| args_to_strings(args))
-        .and_then(|a| parse(&a, &mut read_body));
+    let parsed = match args_to_strings(args) {
+        // Version needs no instance: an invalid `SHATTERED_ISLANDS_INSTANCE` must not block it.
+        Ok(a) if is_version(&a) => Ok(Parsed::Version),
+        a => check_instance(instance_suffix())
+            .and(a)
+            .and_then(|a| parse(&a, &mut read_body)),
+    };
     let (text, code) = match parsed {
         Ok(Parsed::Help) => (usage().into_owned(), 0),
+        Ok(Parsed::Version) => (
+            format!("shattered-islands {}", env!("CARGO_PKG_VERSION")),
+            0,
+        ),
         Ok(Parsed::Call(inv)) => render(&call(&inv), inv.pretty),
         Err(msg) => render(&Outcome::Usage(msg), false),
     };
@@ -843,6 +863,20 @@ mod tests {
     fn profiles_set_read_error_is_usage() {
         let e = p(&["profiles", "set", "missing.json"]).unwrap_err();
         assert!(e.contains("missing.json"), "{e}");
+    }
+
+    #[test]
+    fn version_flag_is_version_only_as_the_first_argument() {
+        for a in [
+            &["-v"][..],
+            &["--version"],
+            &["version"],
+            &["--version", "x"],
+        ] {
+            assert_eq!(p(a), Ok(Parsed::Version), "{a:?}");
+        }
+        assert!(p(&["list-islands", "--version"]).is_err());
+        assert!(p(&["list-islands", "-v"]).is_err());
     }
 
     #[test]

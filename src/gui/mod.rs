@@ -96,7 +96,13 @@ use gpui_kit::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS,
+    SetHandleInformation,
+};
+use windows::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows::Win32::System::Threading::{CreateMutexW, DETACHED_PROCESS};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -396,10 +402,13 @@ pub fn error_view(msg: &str, cx: &GpuiApp) -> impl IntoElement {
         .child(SharedString::from(msg.to_owned()))
 }
 
-/// Launch this executable again with `args`, detached from our console and lifetime.
-/// `&["gui"]` opens the panel, `&[]` starts the resident process.
+/// Launch the GUI exe (`shattered-islands-gui.exe`, this one when it is that) with `args`, detached
+/// from our console and lifetime. `&["gui"]` opens the panel, `&[]` starts the resident process.
+/// Our own stdio handles are made non-inheritable first (`clear_std_inherit`).
 pub fn spawn_detached(args: &[&str]) -> std::io::Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
+    static STD_NOT_INHERITABLE: std::sync::Once = std::sync::Once::new();
+    STD_NOT_INHERITABLE.call_once(clear_std_inherit);
+    std::process::Command::new(crate::gui_exe()?)
         .args(args)
         .creation_flags(DETACHED_PROCESS.0)
         .stdin(Stdio::null())
@@ -407,6 +416,26 @@ pub fn spawn_detached(args: &[&str]) -> std::io::Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .map(drop)
+}
+
+/// The long-lived GUI exe must not inherit our stdio pipes, or whoever captures our output (an MCP
+/// client, a shell pipeline) would never see EOF until the GUI exe quits.
+fn clear_std_inherit() {
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle only reads this process's standard handle table.
+        // A GUI-subsystem process has no std handles: GetStdHandle gives null, nothing to clear.
+        let handle = match unsafe { GetStdHandle(which) } {
+            Ok(h) if !h.is_invalid() => h,
+            _ => continue,
+        };
+        // SAFETY: `handle` is one of our own standard handles, open for the life of the process;
+        // only its inherit flag changes.
+        if let Err(e) =
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
+        {
+            eprintln!("shattered-islands: SetHandleInformation: {e}");
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

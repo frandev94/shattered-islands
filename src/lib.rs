@@ -1,5 +1,6 @@
 //! Shattered Islands engine: window state, islands, re-assert guard, profiles, IPC and the
-//! resident engine that owns every managed window. `main.rs` only dispatches subcommands.
+//! resident engine that owns every managed window. `main.rs` (the console exe) and
+//! `bin/shattered-islands-gui.rs` (the GUI exe) both call [`dispatch`].
 
 pub mod autostart;
 pub mod cli;
@@ -99,10 +100,119 @@ fn pick_env(
     }
 }
 
+/// Which exe is calling [`dispatch`].
+#[derive(Clone, Copy, Debug)]
+pub enum Launch {
+    /// The GUI exe: runs the resident and the panel in its own process.
+    InProcess,
+    /// The console exe: starts the GUI exe beside it for the resident and the panel.
+    SpawnGui,
+}
+
+/// File name of the GUI exe, which sits beside the console exe.
+const GUI_EXE: &str = "shattered-islands-gui.exe";
+
+/// What [`dispatch`] does for a first argument and a [`Launch`] mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Mcp,
+    /// Start the GUI exe with these arguments (none: the resident; `gui`: the panel).
+    SpawnGui(&'static [&'static str]),
+    Tray,
+    Panel,
+    Cli,
+}
+
+/// `first` is the first argument as `to_str` gives it (`Some(None)`: not Unicode).
+fn route(first: Option<Option<&str>>, mode: Launch) -> Route {
+    match (first, mode) {
+        (Some(Some("mcp")), _) => Route::Mcp,
+        (None, Launch::SpawnGui) => Route::SpawnGui(&[]),
+        (Some(Some("gui")), Launch::SpawnGui) => Route::SpawnGui(&["gui"]),
+        (None, Launch::InProcess) => Route::Tray,
+        (Some(Some("gui")), Launch::InProcess) => Route::Panel,
+        _ => Route::Cli,
+    }
+}
+
+/// `shattered-islands[-gui] <subcommand> …` (program name already stripped). Returns the exit
+/// code: `mcp` runs here, no arguments or `gui` start the resident or the panel (in this process
+/// or, from the console exe, in the GUI exe), anything else is the CLI.
+pub fn dispatch(args: Vec<std::ffi::OsString>, mode: Launch) -> i32 {
+    let result = match route(args.first().map(|a| a.to_str()), mode) {
+        Route::Mcp => mcp::run(),
+        Route::SpawnGui(gui_args) => return spawn_gui(gui_args),
+        Route::Tray => {
+            migrate::startup();
+            tray::run()
+        }
+        Route::Panel => {
+            migrate::startup();
+            gui::run()
+        }
+        Route::Cli => return cli::run(args),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("fatal: {e:#}");
+            1
+        }
+    }
+}
+
+/// The GUI exe: this exe if it is the GUI exe, else the one beside it.
+pub fn gui_exe() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(|exe| gui_exe_for(&exe))
+}
+
+fn gui_exe_for(exe: &std::path::Path) -> std::path::PathBuf {
+    if exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(GUI_EXE))
+    {
+        exe.to_path_buf()
+    } else {
+        exe.with_file_name(GUI_EXE)
+    }
+}
+
+/// Starts the GUI exe detached (exit code 0), or writes why not to stderr (exit code 1).
+fn spawn_gui(args: &[&str]) -> i32 {
+    exit_code(spawn_gui_with(gui_exe(), args, gui::spawn_detached))
+}
+
+/// 0 for `Ok`; for `Err(msg)` writes `fatal: <msg>` to stderr and gives 1.
+fn exit_code(started: Result<(), String>) -> i32 {
+    match started {
+        Ok(()) => 0,
+        Err(msg) => {
+            eprintln!("fatal: {msg}");
+            1
+        }
+    }
+}
+
+/// [`spawn_gui`] over an injected exe lookup and starter; `Err` is the text after `fatal: `.
+fn spawn_gui_with(
+    exe: std::io::Result<std::path::PathBuf>,
+    args: &[&str],
+    start: impl FnOnce(&[&str]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let exe = exe.map_err(|e| io_text(&e))?;
+    if !exe.is_file() {
+        return Err(format!("{} not found", exe.display()));
+    }
+    start(args).map_err(|e| io_text(&e))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pick_env;
+    use super::{
+        GUI_EXE, Launch, Route, exit_code, gui_exe, gui_exe_for, pick_env, route, spawn_gui_with,
+    };
     use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
 
     fn s(v: &str) -> Option<OsString> {
         Some(OsString::from(v))
@@ -183,5 +293,117 @@ mod tests {
             ["warning: OLD is deprecated; use NEW".to_owned()],
             "one warning per process, however often the variable is read"
         );
+    }
+
+    #[test]
+    fn no_args_from_the_console_exe_start_the_resident() {
+        assert_eq!(route(None, Launch::SpawnGui), Route::SpawnGui(&[]));
+    }
+
+    #[test]
+    fn gui_from_the_console_exe_forwards_gui_to_the_gui_exe() {
+        assert_eq!(
+            route(Some(Some("gui")), Launch::SpawnGui),
+            Route::SpawnGui(&["gui"])
+        );
+    }
+
+    #[test]
+    fn the_gui_exe_runs_the_resident_and_the_panel_itself() {
+        assert_eq!(route(None, Launch::InProcess), Route::Tray);
+        assert_eq!(route(Some(Some("gui")), Launch::InProcess), Route::Panel);
+    }
+
+    #[test]
+    fn mcp_and_the_cli_route_the_same_in_both_modes() {
+        for mode in [Launch::SpawnGui, Launch::InProcess] {
+            assert_eq!(route(Some(Some("mcp")), mode), Route::Mcp);
+            assert_eq!(route(Some(Some("list-islands")), mode), Route::Cli);
+            assert_eq!(route(Some(Some("")), mode), Route::Cli);
+            assert_eq!(route(Some(None), mode), Route::Cli, "non-Unicode first arg");
+        }
+    }
+
+    #[test]
+    fn gui_exe_is_the_sibling_of_a_console_exe() {
+        assert_eq!(
+            gui_exe_for(Path::new(r"C:\x\shattered-islands.exe")),
+            PathBuf::from(r"C:\x\shattered-islands-gui.exe")
+        );
+        assert_eq!(
+            gui_exe_for(Path::new(r"C:\x\deps\shattered_islands-1a2b.exe")),
+            PathBuf::from(r"C:\x\deps\shattered-islands-gui.exe")
+        );
+    }
+
+    #[test]
+    fn the_gui_exe_is_its_own_gui_exe_whatever_the_case() {
+        for p in [
+            r"C:\x\shattered-islands-gui.exe",
+            r"C:\x\Shattered-Islands-GUI.EXE",
+        ] {
+            assert_eq!(gui_exe_for(Path::new(p)), PathBuf::from(p));
+        }
+    }
+
+    #[test]
+    fn gui_exe_sits_beside_the_running_exe() {
+        let me = std::env::current_exe().expect("current exe");
+        let gui = gui_exe().expect("gui exe");
+        assert_eq!(gui.parent(), me.parent());
+        assert_eq!(gui.file_name().and_then(|n| n.to_str()), Some(GUI_EXE));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn gui_exe_for_always_names_the_gui_exe_in_the_same_folder(
+            dir in "[a-zA-Z0-9 _.-]{1,12}",
+            name in "[a-zA-Z0-9 _.-]{1,16}",
+        ) {
+            let exe = PathBuf::from(format!(r"C:\{dir}\{name}.exe"));
+            let gui = gui_exe_for(&exe);
+            let file = gui.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+            proptest::prop_assert!(file.eq_ignore_ascii_case(GUI_EXE), "{file}");
+            proptest::prop_assert_eq!(gui.parent(), exe.parent());
+        }
+    }
+
+    #[test]
+    fn exit_code_is_0_for_a_started_gui_exe_and_1_for_a_failure() {
+        assert_eq!(exit_code(Ok(())), 0);
+        assert_eq!(exit_code(Err("x not found".to_owned())), 1);
+    }
+
+    #[test]
+    fn spawn_gui_with_starts_an_existing_gui_exe_with_the_arguments() {
+        let exe = std::env::current_exe().expect("current exe");
+        let started = RefCell::new(Vec::new());
+        let r = spawn_gui_with(Ok(exe), &["gui"], |a| {
+            started.borrow_mut().push(a.join(" "));
+            Ok(())
+        });
+        assert_eq!(r, Ok(()));
+        assert_eq!(*started.borrow(), ["gui".to_owned()]);
+    }
+
+    #[test]
+    fn spawn_gui_with_names_a_missing_gui_exe_and_starts_nothing() {
+        let exe = PathBuf::from(r"C:\no\such\dir\shattered-islands-gui.exe");
+        let r = spawn_gui_with(Ok(exe), &[], |_| panic!("must not start a missing exe"));
+        assert_eq!(
+            r,
+            Err(r"C:\no\such\dir\shattered-islands-gui.exe not found".to_owned())
+        );
+    }
+
+    #[test]
+    fn spawn_gui_with_reports_the_os_error_of_a_failed_start_or_lookup() {
+        let exe = std::env::current_exe().expect("current exe");
+        let r = spawn_gui_with(Ok(exe), &[], |_| {
+            Err(std::io::Error::from_raw_os_error(193))
+        });
+        assert_eq!(r, Err("os error 193".to_owned()));
+        let r = spawn_gui_with(Err(std::io::Error::from_raw_os_error(5)), &[], |_| Ok(()));
+        assert_eq!(r, Err("os error 5".to_owned()));
     }
 }

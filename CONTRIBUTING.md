@@ -14,7 +14,7 @@ The Windows manifest (asInvoker, PerMonitorV2, Common Controls and SegmentHeap) 
 
 ```text
 cargo build                                # debug build, console visible
-cargo build --release                      # windows subsystem, LTO, stripped
+cargo build --release                      # LTO, stripped; the GUI exe is a windows subsystem program
 cargo test                                 # unit (headless GUI included), property and doc tests; never runs the ignored suites
 cargo nextest run                          # optional runner (.config/nextest.toml); use cargo test --doc for doctests
 cargo clippy --all-targets -- -D warnings  # must be clean
@@ -31,7 +31,7 @@ does), and do not touch the keyboard or mouse while they run (the `clip_cursor` 
 `target\e2e-tmp`. The `--ignored` `ipc::pipe` test opens no window, but it binds the real pipe name, so close any
 running resident before it. The tiers and what each needs are listed in `AGENTS.md`, "Testing & QA".
 
-Build notes: the release executable is `target\release\shattered-islands.exe`, about 18 MB because of the GUI. A clean release build takes about 5 min and a debug build about 1.5 min (GPUI). Use the release build for everyday work: it is a Windows-subsystem program. The debug build is a console program and opens a console window.
+Build notes: the release executables are `target\release\shattered-islands.exe` (console: CLI and MCP) and `target\release\shattered-islands-gui.exe` (tray and panel), each about 18 MB because of the GUI; keep them in one folder. A clean release build takes about 5 min and a debug build about 1.5 min (GPUI). Use the release build for everyday work: the GUI exe is a Windows-subsystem program. In the debug build both are console programs, so the GUI exe opens a console window.
 
 Before a PR: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and
 `cargo deny check licenses` must pass; these are the checks CI runs (`.github/workflows/test.yml`). That workflow
@@ -82,11 +82,11 @@ Checklist:
 
 - Before the first run, quit the resident from the tray menu, close any game or app dialog that could take focus,
   and do not touch the keyboard or mouse until the run finishes.
-- Before the first run, record the `shattered-islands.exe` PIDs (`tasklist /FI "IMAGENAME eq shattered-islands.exe"`)
+- Before the first run, record the `shattered-islands-gui.exe` PIDs (`tasklist /FI "IMAGENAME eq shattered-islands-gui.exe"`; also `shattered-islands.exe`, which can briefly be a CLI or MCP process)
   and the state of `%APPDATA%\ShatteredIslands`: absent, or the SHA-256 of each file
   (`Get-ChildItem "$env:APPDATA\ShatteredIslands" -File | Get-FileHash`).
 - After each run, check that `tasklist /FI "IMAGENAME eq testwin.exe"` finds no process, the
-  `shattered-islands.exe` PIDs are the recorded ones, `target\e2e-tmp` is empty or absent, and
+  `shattered-islands-gui.exe` PIDs are the recorded ones, `target\e2e-tmp` is empty or absent, and
   `%APPDATA%\ShatteredIslands` is still absent or its hashes are unchanged.
 
 ## Test program (`testwin`)
@@ -159,10 +159,11 @@ The old `--mode` names (`normal`, `fixed`, `revert-style`, `force-size`, `warsca
 Releases are automatic. A push to `main` that touches `src/**`, `locales/**`, `Cargo.toml` or `Cargo.lock`
 runs `.github/workflows/release.yml`: tests, then a build that picks the next version from the Conventional
 Commits (`git-cliff`, `cliff.toml`), updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, builds
-`shattered-islands.exe --release --locked`, and a publish job that commits `chore(release): vX.Y.Z`, tags it
-and creates the GitHub release with the exe and its `.sha256`. The same release commit updates the Scoop manifest
-`scoop/shattered-islands.json` (`version`, the download URL and the `hash` taken from that `.sha256`), so a Scoop
-install always matches a published release; the `scoop/` path does not start a release by itself.
+`shattered-islands.exe` and `shattered-islands-gui.exe` (`--release --locked`), and a publish job that commits `chore(release): vX.Y.Z`,
+tags it and creates the GitHub release with the four assets: the two exes and their `.sha256` files. The same release commit updates
+the Scoop manifest `scoop/shattered-islands.json` (`version`, both download URLs, both `hash` values taken from those `.sha256`
+files, `bin` and `shortcuts`), so a Scoop install always matches a published release; the `scoop/` path does not start
+a release by itself.
 A release is cut only when the commits since
 the last tag include a `feat`, `fix`, `perf` or a breaking change (`!` after the type or scope, or a
 `BREAKING CHANGE:` footer); `docs`, `chore`, `test`, `ci`, `build`, `refactor` and `style` accumulate and
@@ -186,13 +187,14 @@ Use this for a forced version level, or to release docs-only changes.
 6. `git add Cargo.toml Cargo.lock CHANGELOG.md`, commit `chore(release): vX.Y.Z` (the workflow skips that
    message), then `git tag -a vX.Y.Z -m "shattered-islands vX.Y.Z"`. Commit with the identity configured in
    the checkout.
-7. `cargo build --release --locked`, then the `.sha256` (`sha256sum --text shattered-islands.exe > shattered-islands.exe.sha256`
-   run inside `target/release`; `--text` keeps Windows from writing `*` before the name), before
-   pushing, so a broken build leaves no tag. Push in one atomic push: `git push --atomic origin main vX.Y.Z`.
-   Then `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(git cliff --latest --strip all) target/release/shattered-islands.exe target/release/shattered-islands.exe.sha256`.
+7. `cargo build --release --locked`, then one `.sha256` per exe (inside `target/release`, for each of `shattered-islands.exe`
+   and `shattered-islands-gui.exe`: `sha256sum --text "$f" > "$f.sha256"`; `--text` keeps Windows from writing `*`
+   before the name), before pushing, so a broken build leaves no tag. Push in one atomic push: `git push --atomic origin main vX.Y.Z`.
+   Then `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(git cliff --latest --strip all)` with the four files
+   `target/release/shattered-islands.exe(.sha256)` and `target/release/shattered-islands-gui.exe(.sha256)`.
 8. The manifest needs the hash from step 7, so update it after the release exists: apply the `jq` filter of the
    "Commit and tag" step in `.github/workflows/release.yml` to `scoop/shattered-islands.json` (version `X.Y.Z`,
-   hash from `target/release/shattered-islands.exe.sha256`), commit it as `chore(release): scoop manifest vX.Y.Z`
+   `--arg c` and `--arg g` from the two `.sha256` files in `target/release`), commit it as `chore(release): scoop manifest vX.Y.Z`
    and push. A commit that touches only `scoop/` does not start a release.
 
 Never move or delete a pushed tag; a wrong release gets a new release.
@@ -204,11 +206,11 @@ Never move or delete a pushed tag; a wrong release gets a new release.
   only after a transient failure while `main` has not moved.
 - **After the push** (`gh release create` failed): the tag exists without a release, the run says so with
   `::error`, and every later `publish` job fails before pushing until the release exists. Create the release
-  from the failed run's artifact, which holds the exe built from exactly the tagged tree:
+  from the failed run's artifact, which holds the exes built from exactly the tagged tree:
   `gh run download <run-id> -n release -D rel`, then
-  `gh release create vX.Y.Z --title vX.Y.Z --notes-file rel/notes.md rel/shattered-islands.exe rel/shattered-islands.exe.sha256`.
+  `gh release create vX.Y.Z --title vX.Y.Z --notes-file rel/notes.md rel/shattered-islands.exe rel/shattered-islands.exe.sha256 rel/shattered-islands-gui.exe rel/shattered-islands-gui.exe.sha256`.
   If the artifact has expired, build from the tag instead: `cargo build --release --locked` on a checkout of
-  `vX.Y.Z`, run `sha256sum --text shattered-islands.exe > shattered-islands.exe.sha256` inside `target/release`, and attach those files. Then re-run the blocked
+  `vX.Y.Z`, run `sha256sum --text "$f" > "$f.sha256"` for both exes inside `target/release`, and attach those four files. Then re-run the blocked
   `publish` job, or let the next push release.
   Until the release exists the manifest on `main` already names it, so `scoop install` fails on the download.
 

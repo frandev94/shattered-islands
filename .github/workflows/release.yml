@@ -3,13 +3,13 @@ name: release
 # A push to main that changes what ships cuts a release only when the commits since the last tag include a
 # feat, fix, perf or breaking change (the Gate step); docs, chore, test, ci, build, refactor and style accumulate
 # until one does. The version comes from those conventional commits (cliff.toml) and lands in Cargo.toml,
-# Cargo.lock, CHANGELOG.md, an annotated tag and a GitHub release carrying shattered-islands.exe and its .sha256.
+# Cargo.lock, CHANGELOG.md, an annotated tag and a GitHub release carrying shattered-islands.exe, shattered-islands-gui.exe and their .sha256 files.
 # Three jobs, so the write token never shares a job with compiled third-party code (build scripts, proc-macros):
 #   test (read)     fmt, clippy, tests, docs, licenses on the pushed commit; exposes its SHA.
-#   build (read)    version, Cargo.toml/Cargo.lock/CHANGELOG.md, exe and .sha256 from that SHA; uploads them.
+#   build (read)    version, Cargo.toml/Cargo.lock/CHANGELOG.md, both exes and their .sha256 files from that SHA; uploads them.
 #   publish (write) never compiles: checks the uploaded files hold only the release edits, commits them, tags,
 #                   and only its last step sees the token. The release commit also updates scoop/shattered-islands.json.
-# Only test and build run on Windows runners (the exe is built on Windows).
+# Only test and build run on Windows runners (the exes are built on Windows).
 on:
   push:
     branches: [main]
@@ -139,9 +139,9 @@ jobs:
           mkdir -p "$out"
           git cliff --unreleased --tag "$V" --strip all > "$out/notes.md"
           cargo build --release --locked
-          cp target/release/shattered-islands.exe Cargo.toml Cargo.lock CHANGELOG.md "$out/"
+          cp target/release/shattered-islands.exe target/release/shattered-islands-gui.exe Cargo.toml Cargo.lock CHANGELOG.md "$out/"
           # --text: Windows sha256sum defaults to binary mode and writes `<hash> *name`; the asset is documented as `<hash>  name`.
-          (cd "$out" && sha256sum --text shattered-islands.exe > shattered-islands.exe.sha256 && cat shattered-islands.exe.sha256)
+          (cd "$out" && for f in shattered-islands.exe shattered-islands-gui.exe; do sha256sum --text "$f" > "$f.sha256" && cat "$f.sha256"; done)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ steps.version.outputs.version != '' }}
         with:
@@ -171,8 +171,8 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/release"
-          # Both assets must exist and match before anything is pushed.
-          (cd "$d" && sha256sum -c shattered-islands.exe.sha256)
+          # All four assets must exist and match before anything is pushed.
+          (cd "$d" && sha256sum -c shattered-islands.exe.sha256 && sha256sum -c shattered-islands-gui.exe.sha256)
           test -s "$d/notes.md"
           cp "$d/Cargo.toml" "$d/Cargo.lock" "$d/CHANGELOG.md" .
           git config user.name "github-actions[bot]"
@@ -225,16 +225,21 @@ jobs:
               fail("CHANGELOG.md's new section runs into the previous first line")
           EOF
           # The Scoop manifest follows the release: jq is the only step that writes the fields that depend on it
-          # (version, URL, the hash of the exe checked above, and the Start menu shortcut); the rest stays byte for byte.
-          read -r hash _ < "$d/shattered-islands.exe.sha256"
-          [[ $hash =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The .sha256 asset does not start with a sha256: $hash"; exit 1; }
+          # (version, both URLs, the hashes of the exes checked above, the `bin` shim of the console exe and the Start
+          # menu shortcut of the GUI exe); the rest stays byte for byte.
+          read -r cli_hash _ < "$d/shattered-islands.exe.sha256"
+          read -r gui_hash _ < "$d/shattered-islands-gui.exe.sha256"
+          for h in "$cli_hash" "$gui_hash"; do
+            [[ $h =~ ^[0-9a-f]{64}$ ]] || { echo "::error::A .sha256 asset does not start with a sha256: $h"; exit 1; }
+          done
           m=scoop/shattered-islands.json
-          jq --arg v "${V#v}" --arg h "$hash" \
+          jq --arg v "${V#v}" --arg c "$cli_hash" --arg g "$gui_hash" \
             '.version = $v
-             | .architecture."64bit".url = "https://github.com/frandev94/shattered-islands/releases/download/v\($v)/shattered-islands.exe"
-             | .architecture."64bit".hash = $h
-             | .shortcuts = [["shattered-islands.exe", "Shattered Islands", "gui"]]' \
-            "$m" > "$m.new"
+             | .architecture."64bit".url = ["https://github.com/frandev94/shattered-islands/releases/download/v\($v)/shattered-islands.exe", "https://github.com/frandev94/shattered-islands/releases/download/v\($v)/shattered-islands-gui.exe"]
+             | .architecture."64bit".hash = [$c, $g]
+             | .bin = "shattered-islands.exe"
+             | .shortcuts = [["shattered-islands-gui.exe", "Shattered Islands", "gui"]]
+             | del(.env_add_path)' "$m" > "$m.new"
           mv "$m.new" "$m"
           git add "$m"
           git diff --cached --stat
@@ -253,7 +258,7 @@ jobs:
             exit 1
           fi
           git push --atomic "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" HEAD:main "refs/tags/$V"
-          gh release create "$V" --title "$V" --notes-file "$d/notes.md" "$d/shattered-islands.exe" "$d/shattered-islands.exe.sha256" || {
+          gh release create "$V" --title "$V" --notes-file "$d/notes.md" "$d/shattered-islands.exe" "$d/shattered-islands.exe.sha256" "$d/shattered-islands-gui.exe" "$d/shattered-islands-gui.exe.sha256" || {
             echo "::error::$V is pushed but its GitHub release failed. Create it from this run's 'release' artifact (CONTRIBUTING.md#releases)."
             exit 1
           }
