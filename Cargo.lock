@@ -6668,6 +6668,7 @@ name = "shattered-islands"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-base",
  "gpui-component",
  "gpui-kit",

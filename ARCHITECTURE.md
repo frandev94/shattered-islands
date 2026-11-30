@@ -45,7 +45,8 @@ flowchart LR
 | Module | Role |
 |---|---|
 | `main.rs`, `bin/shattered-islands-gui.rs` | The two entry points; both call `dispatch` (`lib.rs`), which holds no logic beyond the choice of role. |
-| `tray.rs` | Resident entry (`run`): single-instance mutex, tray icon and menu, the message loop, tooltip status (at most 127 UTF-16 units). |
+| `build.rs`, `assets/icon/` | `build.rs` compiles `assets/icon/shattered-islands.rc` and links it into both exes: ICON id 1, which GPUI loads for the panel window and `tray.rs` loads for the tray. The `.ico` is generated from the SVGs next to it (`scripts/make_icon.py`). |
+| `tray.rs` | Resident entry (`run`): single-instance mutex, tray icon (the exe's icon resource) and menu, the message loop, tooltip status (at most 127 UTF-16 units). |
 | `engine.rs` | Single-threaded owner of managed-window state: captures, applies, restores, plans targets (request beats profile), re-adopts after a crash, answers IPC requests. |
 | `window_state.rs` | Pure style masks and rect math. |
 | `guard.rs` | Pure state machine (injected clock) for re-assertions and `fights_back`. |
@@ -224,7 +225,7 @@ Things the code or its contributors depend on, with the reason in one line each.
 - **The guard decides by the target rect, not by frame bits.** A game that already has no frame (Unity with `-popupwindow`, style `0x94000000`) still needs placing, and a frame-bit test would skip it.
 - **Guard tuning comes from measured games.** Settle 600 ms (three times the slowest observed revert), at most 3 re-asserts per cycle after 50/150/400 ms (re-asserting right after a revert only provokes another), stop when the same forced rect repeats (a style-only fight reports no forced rect), at most 3 cycles per minute; after that the window is marked `fights_back` and left alone until an explicit `apply`. The window a re-assert finds is fed to the guard as data only (`note_deviation`, no timing or budget), so a game that restores its frame first and forces its size by re-assert time still ends as a forced size.
 - **Not elevated.** The manifest is `asInvoker`; UIPI makes writes to elevated windows fail, reported as `access_denied` with `data.elevated: true`.
-- **The manifest is embedded by `gpui-pre`.** A second one (`build.rs`, `app.rc`, `app.manifest`) collides with it at link time (`CVT1100`); if the GUI is ever split into its own binary, the resident one needs its own manifest back.
+- **The manifest is embedded by `gpui-pre`.** `build.rs` therefore compiles an `.rc` with the icon only: a second manifest (`app.manifest`) would collide with it at link time (`CVT1100`).
 - **Physical pixels everywhere.** Engine, pipe and profile coordinates are physical because the process is PerMonitorV2; a DPI-unaware game is sized in its own virtual pixels (`dpi/96`), which is why `list_windows` reports `dpi` and `dpi_awareness`.
 - **Islands round edges, not sizes.** `left = L + round(x·W)`, `right = L + round((x+w)·W)`, so adjacent islands share an edge with no gap or overlap at any width.
 - **A missing monitor is an error, never a fallback.** `monitor_unavailable` guarantees a game is not placed on the wrong screen; `list_islands` skips layouts whose monitor is gone.

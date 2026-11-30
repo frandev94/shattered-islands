@@ -144,7 +144,7 @@ The goal is "islands", named rectangles on the monitor, to split a 32:9 screen i
 - [x] [Console exe for the CLI](https://github.com/frandev94/shattered-islands/issues/33)
 - [ ] [Container window with `SetParent`, only if needed](https://github.com/frandev94/shattered-islands/issues/34)
 - [x] [Product rename](https://github.com/frandev94/shattered-islands/issues/13)
-- [ ] [Tray icon in the panel palette](https://github.com/frandev94/shattered-islands/issues/30)
+- [x] [App icon for the exes, the panel window and the tray](https://github.com/frandev94/shattered-islands/issues/30)
 
 Bugs and QA work are tracked in the [issue list](https://github.com/frandev94/shattered-islands/issues).
 
