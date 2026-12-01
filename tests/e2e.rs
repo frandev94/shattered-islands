@@ -1648,30 +1648,39 @@ fn clip_cursor_follows_the_foreground_window() {
 #[test]
 #[ignore = "creates real windows; see module docs"]
 fn clip_of_a_window_crossing_the_screen_edge_is_recorded_as_set() {
+    // The window starts inside the screen (left/top 200) and ends past its right and bottom
+    // edges (width = monitor - 200 + 300), so on any layout the clip is trimmed to a part of the
+    // screen that is neither the client area nor the whole virtual screen.
     let profile = json!({ "process": "testwin.exe", "title": "E2E-CLIP-EDGE",
-        "offsets": { "right": 300, "bottom": 300 }, "clip_cursor": true });
+        "offsets": { "left": 200, "top": 200, "right": 300, "bottom": 300 }, "clip_cursor": true });
     let (h, mut c, w, baseline, _guard) = clip_case_for(
         "clip_of_a_window_crossing_the_screen_edge_is_recorded_as_set",
         profile,
         "E2E-CLIP-EDGE",
     );
     bring_to_foreground(w.hwnd);
-    wait_until("the cursor to be confined", TITLE_WAIT, || {
-        current_clip() != baseline
-    });
+    let client = client_screen(w.hwnd);
+    let screen = virtual_screen();
+    let kept = Rect {
+        left: client.left.max(screen.left),
+        top: client.top.max(screen.top),
+        right: client.right.min(screen.right),
+        bottom: client.bottom.min(screen.bottom),
+    };
+    assert_ne!(kept, client, "setup: the client area hangs off the screen");
+    assert_ne!(
+        kept, baseline,
+        "setup: the kept part is not the whole screen"
+    );
+    wait_until(
+        "the cursor to be confined to the part of the client area on screen",
+        TITLE_WAIT,
+        || current_clip() == kept,
+    );
     let stored = StateStore::open(h.state_path())
         .load()
         .expect("state.json while confined");
-    assert_eq!(stored.cursor_clipped, Some(current_clip()));
-    let client = client_screen(w.hwnd);
-    let screen = virtual_screen();
-    if client.left < screen.left
-        || client.top < screen.top
-        || client.right > screen.right
-        || client.bottom > screen.bottom
-    {
-        assert_ne!(current_clip(), client, "the clip is trimmed to the screen");
-    }
+    assert_eq!(stored.cursor_clipped, Some(kept));
     expect_restored(&mut c, &w);
     wait_free(baseline);
 }
