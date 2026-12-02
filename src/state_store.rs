@@ -97,7 +97,9 @@ impl StateStore {
         })
     }
 
-    /// Replaces the file through a synced temp file, so readers never see a torn file.
+    /// Replaces the file through a temp file and a rename, so readers never see a torn file. Not
+    /// synced: it only has to survive the resident dying, and the clip and windows it records do
+    /// not outlive a reboot.
     pub fn save(&self, stored: &Stored) -> Result<(), StoreError> {
         let io = |source: std::io::Error| StoreError::Io {
             path: self.path.clone(),
@@ -110,7 +112,7 @@ impl StateStore {
             path: self.path.clone(),
             source,
         })?;
-        crate::write_atomic(&self.path, json.as_bytes()).map_err(io)
+        crate::replace_file(&self.path, json.as_bytes()).map_err(io)
     }
 }
 

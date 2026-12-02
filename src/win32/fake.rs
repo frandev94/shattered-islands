@@ -1,12 +1,12 @@
 //! In-memory desktop standing in for the calls the mouse lock makes, under `cfg(test)` only:
-//! the cursor clip, the foreground window and the client area of a window, plus one injectable
-//! failure of `win32::get_styles`. Unit tests drive
+//! the cursor clip, the foreground window, the client area of a window and the engine's timers,
+//! plus one injectable failure of `win32::get_styles`. Unit tests drive
 //! the engine against it, so `cargo test` never confines the real cursor or reads the real
 //! foreground. State is per thread; call [`reset`] at the start of a test (with a single test
 //! thread the tests share one).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use crate::window_state::Rect;
@@ -22,6 +22,8 @@ pub const SCREEN: Rect = Rect {
 pub struct Desktop {
     /// What `GetClipCursor` reports.
     pub clip: Rect,
+    /// What `win32::virtual_screen` reports (the real clip trim stays [`SCREEN`]).
+    pub screen: Rect,
     /// The foreground window (`0`: none).
     pub foreground: isize,
     /// Client areas in screen coordinates; a window not listed has none.
@@ -36,12 +38,19 @@ pub struct Desktop {
     pub probed: Vec<Option<String>>,
     /// Makes `win32::get_styles` fail (the first call of a style pass).
     pub fail_get_styles: bool,
+    /// The timers set and not killed, id → delay in ms.
+    pub timers: BTreeMap<usize, u32>,
+    /// The id of every `set_timer` call, in order.
+    pub timer_sets: Vec<usize>,
+    /// The id of every `kill_timer` call, in order.
+    pub timer_kills: Vec<usize>,
 }
 
 impl Desktop {
     fn new() -> Self {
         Self {
             clip: SCREEN,
+            screen: SCREEN,
             foreground: 0,
             clients: HashMap::new(),
             clip_calls: Vec::new(),
@@ -49,6 +58,9 @@ impl Desktop {
             probe: None,
             probed: Vec::new(),
             fail_get_styles: false,
+            timers: BTreeMap::new(),
+            timer_sets: Vec::new(),
+            timer_kills: Vec::new(),
         }
     }
 }

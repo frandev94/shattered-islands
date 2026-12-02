@@ -39,6 +39,17 @@ pub(crate) fn io_text(e: &std::io::Error) -> String {
 /// Replaces `path` with `bytes` through `<path>.tmp`, synced to disk before the rename, so a
 /// reader or a power cut sees the old file or the new one, never a torn or empty one.
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_via_tmp(path, bytes, true)
+}
+
+/// Replaces `path` with `bytes` through `<path>.tmp` and a rename, **without** flushing to disk:
+/// any reader sees the old file or the new one, and it survives the process dying, but a power
+/// cut can leave it torn. Only for files whose content means nothing after a reboot.
+pub(crate) fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_via_tmp(path, bytes, false)
+}
+
+fn replace_via_tmp(path: &std::path::Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
@@ -46,7 +57,9 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
         use std::io::Write;
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
         drop(f); // closed before the rename: Windows refuses to move an open file
         std::fs::rename(&tmp, path)
     };
@@ -232,6 +245,63 @@ mod tests {
     #[test]
     fn pick_env_with_neither_is_none() {
         assert_eq!(pick_env(None, None), (None, false));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("si-replace-{tag}-{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tmp_of(p: &Path) -> PathBuf {
+        let mut t = p.as_os_str().to_owned();
+        t.push(".tmp");
+        PathBuf::from(t)
+    }
+
+    fn replaces_and_leaves_no_temp(write: fn(&Path, &[u8]) -> std::io::Result<()>, tag: &str) {
+        let dir = temp_dir(tag);
+        let p = dir.join("f.json");
+        write(&p, b"one").unwrap();
+        write(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(!tmp_of(&p).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn removes_the_temp_when_the_rename_fails(
+        write: fn(&Path, &[u8]) -> std::io::Result<()>,
+        tag: &str,
+    ) {
+        let dir = temp_dir(tag);
+        let p = dir.join("target");
+        std::fs::create_dir(&p).unwrap();
+        assert!(write(&p, b"x").is_err());
+        assert!(!tmp_of(&p).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_file_replaces_and_leaves_no_temp() {
+        replaces_and_leaves_no_temp(super::replace_file, "rf");
+    }
+
+    #[test]
+    fn replace_file_removes_the_temp_when_the_rename_fails() {
+        removes_the_temp_when_the_rename_fails(super::replace_file, "rfe");
+    }
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        replaces_and_leaves_no_temp(super::write_atomic, "wa");
+    }
+
+    #[test]
+    fn write_atomic_removes_the_temp_when_the_rename_fails() {
+        removes_the_temp_when_the_rename_fails(super::write_atomic, "wae");
     }
 
     proptest::proptest! {
