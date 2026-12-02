@@ -230,6 +230,21 @@ pub enum ActionResult {
     RestoreAll(RestoreAllResult),
 }
 
+/// A notice kept as what happened, phrased when drawn so a language switch re-translates it (#94).
+pub enum ActionNotice {
+    Done(ActionResult),
+    Failed(Failure),
+}
+
+impl ActionNotice {
+    pub fn msg(&self) -> Msg {
+        match self {
+            Self::Done(r) => describe(r),
+            Self::Failed(f) => failure_msg(f),
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub struct Msg {
     pub kind: BadgeKind,
@@ -389,7 +404,7 @@ pub struct WindowsView {
     busy: bool,
     polling: bool,
     fights_back: HashSet<isize>,
-    message: Option<Msg>,
+    message: Option<ActionNotice>,
     message_gen: u64,
     last_render: Instant,
     /// Language the search placeholder was last set for.
@@ -509,7 +524,7 @@ impl WindowsView {
         }
     }
 
-    fn set_message(&mut self, m: Msg, cx: &mut Context<Self>) {
+    fn set_message(&mut self, m: ActionNotice, cx: &mut Context<Self>) {
         self.message = Some(m);
         self.message_gen += 1;
         let gen_ = self.message_gen;
@@ -543,9 +558,9 @@ impl WindowsView {
                         if let Some(h) = fights_back_hwnd(&res) {
                             t.fights_back.insert(h);
                         }
-                        describe(&res)
+                        ActionNotice::Done(res)
                     }
-                    Err(f) => failure_msg(&f),
+                    Err(f) => ActionNotice::Failed(f),
                 };
                 t.set_message(m, cx);
                 t.poll(cx);
@@ -815,7 +830,7 @@ impl WindowsView {
     }
 
     fn message_view(&self) -> Option<impl IntoElement> {
-        self.message.as_ref().map(notice_view)
+        self.message.as_ref().map(|n| notice_view(&n.msg()))
     }
 
     /// Sentence + small stable code; "Retry" asks for an immediate poll.
@@ -1253,5 +1268,96 @@ mod tests {
         ));
         assert!(m.kind == BadgeKind::Warn);
         assert_eq!(m.detail, ["0xff: The window no longer exists"]);
+    }
+
+    use gpui_kit::{Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, size};
+
+    fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<WindowsView>) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| WindowsView::new(w, cx))).unwrap()
+        });
+        (VisualTestContext::from_window(win, cx), view)
+    }
+
+    /// Text of the last painted frame.
+    fn painted(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    }
+
+    fn repaint(cx: &mut VisualTestContext, view: &Entity<WindowsView>) {
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    }
+
+    fn show(cx: &mut VisualTestContext, view: &Entity<WindowsView>, n: ActionNotice) {
+        cx.update(|_, app| view.update(app, |v, _| v.message = Some(n)));
+        repaint(cx, view);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_action_notice_follows_the_language(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked(); // the first poll fails (no resident); set the notice after it
+        let f = Failure::Engine(crate::ipc::ErrorCode::Busy);
+        show(&mut cx, &view, ActionNotice::Failed(f.clone()));
+        let (en, code) = failure_text(&f);
+        let en_code = i18n::tf("gui.error.code", &[("code", &code)]);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&en) && shown.contains(&en_code), "{shown:?}");
+
+        i18n::set_locale(Locale::Es);
+        repaint(&mut cx, &view);
+        let (es, code) = failure_text(&f);
+        let es_code = i18n::tf("gui.error.code", &[("code", &code)]);
+        assert_ne!(en, es);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&es) && shown.contains(&es_code), "{shown:?}");
+        assert!(!shown.contains(&en), "{shown:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_partial_restore_notice_follows_the_language_but_keeps_engine_text(
+        cx: &mut TestAppContext,
+    ) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked();
+        let r = || {
+            ActionResult::RestoreAll(RestoreAllResult {
+                restored: 1,
+                failed: vec![RestoreFailure {
+                    hwnd: 0x10,
+                    error: "access denied".into(),
+                }],
+            })
+        };
+        let detail = "0x10: access denied".to_owned();
+        let en = describe(&r()).text;
+        show(&mut cx, &view, ActionNotice::Done(r()));
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&en) && shown.contains(&detail), "{shown:?}");
+
+        i18n::set_locale(Locale::Es);
+        repaint(&mut cx, &view);
+        let es = describe(&r()).text;
+        assert_ne!(en, es);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&es) && shown.contains(&detail), "{shown:?}");
+        assert!(!shown.contains(&en), "{shown:?}");
     }
 }
