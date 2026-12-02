@@ -38,15 +38,15 @@
 //! `Client`, then write the result back into `self`:
 //! ```ignore
 //! fn refresh(&mut self, cx: &mut Context<Self>) {
-//!     self.state = Load::Loading;
 //!     cx.spawn(async move |this, cx| {
 //!         let r = ipc_call(cx, |c| Ok(c.call("list_windows", json!({}))?)).await;
-//!         this.update(cx, |t, cx| { t.state = Load::from(r); cx.notify(); }).ok();
+//!         // Keep the Result<T, Failure>; phrase a failure at render (`failure_text`).
+//!         this.update(cx, |t, cx| { t.state = Some(r); cx.notify(); }).ok();
 //!     }).detach();
 //! }
 //! ```
-//! `cx.notify()` after every state change or nothing is repainted. Show [`Load::Error`]
-//! with `error_view` (it explains "resident not running"). Every call reconnects: a stale
+//! `cx.notify()` after every state change or nothing is repainted. Show a failure
+//! with `failure_text` (it explains "resident not running"). Every call reconnects: a stale
 //! connection can never wedge the panel; pipe connect is sub-millisecond.
 //!
 //! **New section**: add a variant to `Section` (+ `ALL`, `label`, `icon`), a `mod` + field in
@@ -86,13 +86,14 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::Result;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App as GpuiApp, AppContext as _, AsyncApp, Bounds, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    AppContext as _, AsyncApp, Bounds, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -119,7 +120,7 @@ use theme::{
     BadgeKind, R_LG, R_SM, SP_1, SP_2, SP_3, SP_6, SP_8, TEXT_MD, TEXT_SM, badge, bg, nav_item,
     primary_button, raised, secondary_button, shadow_soft, surface, text, text_muted,
 };
-use windows_view::Msg;
+use windows_view::{ActionNotice, Msg};
 
 const TITLE: &str = "Shattered Islands";
 
@@ -137,14 +138,6 @@ fn window_title(suffix: Option<&str>) -> String {
         Some(s) => format!("{TITLE} ({s})"),
         None => TITLE.to_owned(),
     }
-}
-
-/// Result of a background IPC call as seen by a view.
-pub enum Load<T> {
-    Loading,
-    Ready(T),
-    /// Message already phrased for the user.
-    Error(String),
 }
 
 /// A client already past the `hello` check: a mismatched resident never receives a request.
@@ -313,8 +306,9 @@ pub fn failure_msg(f: &Failure) -> Msg {
 }
 
 /// A fresh load failure is the one current error: an old error notice (say, "busy") goes.
-pub fn without_stale_error(notice: Option<Msg>) -> Option<Msg> {
-    notice.filter(|m| m.kind != BadgeKind::Error)
+/// `describe` never yields an error badge, so only `Failed` notices are error notices.
+pub fn without_stale_error(notice: Option<ActionNotice>) -> Option<ActionNotice> {
+    notice.filter(|n| !matches!(n, ActionNotice::Failed(_)))
 }
 
 /// Display name of a layout: the catalog name for a built-in preset, else its id.
@@ -348,7 +342,7 @@ pub fn notice_view(m: &Msg) -> gpui_kit::Div {
                 .items_center()
                 .gap(SP_2)
                 .child(badge(label.into_owned(), m.kind))
-                .child(div().child(m.text.clone())),
+                .child(div().child(m.text.clone()).test_text(m.text.clone())),
         )
         .children(m.detail.iter().map(|d| {
             div()
@@ -356,6 +350,7 @@ pub fn notice_view(m: &Msg) -> gpui_kit::Div {
                 .text_size(TEXT_SM)
                 .text_color(text_muted())
                 .child(d.clone())
+                .test_text(d.clone())
         }))
 }
 
@@ -393,13 +388,6 @@ pub fn remote_message(e: &ErrorBody) -> String {
     } else {
         rejected.join(" ")
     }
-}
-
-/// Error placeholder shared by all views.
-pub fn error_view(msg: &str, cx: &GpuiApp) -> impl IntoElement {
-    theme::card()
-        .text_color(cx.theme().danger)
-        .child(SharedString::from(msg.to_owned()))
 }
 
 /// Launch the GUI exe (`shattered-islands-gui.exe`, this one when it is that) with `args`, detached
@@ -1160,6 +1148,8 @@ pub fn run() -> Result<()> {
 mod tests {
     use super::*;
     use crate::ipc::ErrorCode;
+    use crate::ipc::RestoreAllResult;
+    use windows_view::ActionResult;
 
     fn hello(protocol: u32) -> Result<Value, CallError> {
         Ok(json!({"protocol": protocol, "version": "0", "pid": 1, "profiles_revision": "r"}))
@@ -1568,13 +1558,12 @@ mod tests {
 
     #[test]
     fn a_new_load_failure_clears_old_error_notices_but_keeps_good_news() {
-        let msg = |kind| Msg {
-            kind,
-            text: String::new(),
-            detail: Vec::new(),
-        };
-        assert!(without_stale_error(Some(msg(BadgeKind::Error))).is_none());
-        assert!(without_stale_error(Some(msg(BadgeKind::Ok))).is_some());
+        let done = ActionNotice::Done(ActionResult::RestoreAll(RestoreAllResult {
+            restored: 0,
+            failed: vec![],
+        }));
+        assert!(without_stale_error(Some(ActionNotice::Failed(Failure::Down))).is_none());
+        assert!(without_stale_error(Some(done)).is_some());
         assert!(without_stale_error(None).is_none());
     }
 

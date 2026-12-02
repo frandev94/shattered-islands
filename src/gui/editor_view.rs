@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -331,11 +332,32 @@ pub fn cursor_for(hit: Option<Hit>, dragging: bool) -> CursorStyle {
     }
 }
 
-/// A failure as shown to the user: one plain sentence plus the small `code`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Problem {
-    pub text: String,
-    pub code: String,
+/// A failure kept as what happened, phrased when drawn so a language switch re-translates it (#94).
+#[derive(Debug, Clone)]
+pub enum Problem {
+    Remote(ErrorBody),
+    /// Any transport failure (resident not running, broken pipe): never the raw OS error.
+    Transport,
+}
+
+/// A good-news line kept as data, phrased when drawn (#94).
+#[derive(Debug, Clone)]
+pub enum EditorNotice {
+    LayoutRemoved(String),
+    ReloadedOutside,
+    Rebased,
+    Saved,
+}
+
+impl EditorNotice {
+    pub fn text(&self) -> String {
+        match self {
+            Self::LayoutRemoved(id) => tf("editor.notice.layout_removed", &[("id", id)]),
+            Self::ReloadedOutside => t("editor.notice.reloaded_outside").into_owned(),
+            Self::Rebased => t("editor.notice.rebased").into_owned(),
+            Self::Saved => t("editor.notice.saved").into_owned(),
+        }
+    }
 }
 
 fn code_str(c: ErrorCode) -> String {
@@ -353,27 +375,31 @@ pub fn is_readonly(b: &ErrorBody) -> bool {
     )
 }
 
-/// Engine error → text. File errors get our own sentence (their message carries raw parser
-/// or I/O detail); rejected warnings are shown as such; the rest use the sentence for the code.
-pub fn remote_problem(b: &ErrorBody) -> Problem {
-    let has_warnings = b.data.as_ref().is_some_and(|d| d.get("warnings").is_some());
-    let text = match b.code {
-        ErrorCode::ProfileError => t("editor.problem.profile_error").into_owned(),
-        ErrorCode::UnsupportedVersion => t("editor.problem.unsupported_version").into_owned(),
-        _ if has_warnings => remote_message(b),
-        c => i18n::error_sentence(c).into_owned(),
-    };
-    Problem {
-        text,
-        code: code_str(b.code),
+impl Problem {
+    /// Engine error → text. File errors get our own sentence (their message carries raw parser
+    /// or I/O detail); rejected warnings are shown as such; the rest use the sentence for the code.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Remote(b) => {
+                let has_warnings = b.data.as_ref().is_some_and(|d| d.get("warnings").is_some());
+                match b.code {
+                    ErrorCode::ProfileError => t("editor.problem.profile_error").into_owned(),
+                    ErrorCode::UnsupportedVersion => {
+                        t("editor.problem.unsupported_version").into_owned()
+                    }
+                    _ if has_warnings => remote_message(b),
+                    c => i18n::error_sentence(c).into_owned(),
+                }
+            }
+            Self::Transport => t("editor.problem.transport").into_owned(),
+        }
     }
-}
 
-/// Any transport failure (resident not running, broken pipe): never the raw OS error.
-pub fn transport_problem() -> Problem {
-    Problem {
-        text: t("editor.problem.transport").into_owned(),
-        code: "resident_unreachable".to_owned(),
+    pub fn code(&self) -> String {
+        match self {
+            Self::Remote(b) => code_str(b.code),
+            Self::Transport => "resident_unreachable".to_owned(),
+        }
     }
 }
 
@@ -513,7 +539,7 @@ pub struct EditorView {
     /// `profile_error` / `unsupported_version`: nothing can be saved, the file on disk is kept as is.
     readonly: Option<Problem>,
     save_error: Option<Problem>,
-    notice: Option<String>,
+    notice: Option<EditorNotice>,
     save_warnings: Vec<Warning>,
     conflict: bool,
     /// Layouts whose user version was kept over an outside change (after a rebase).
@@ -893,7 +919,7 @@ impl EditorView {
         self.pick = default_pick(&self.draft);
         self.sel = None;
         self.after_change(window, cx);
-        self.notice = Some(tf("editor.notice.layout_removed", &[("id", &gone.id)]));
+        self.notice = Some(EditorNotice::LayoutRemoved(gone.id));
     }
 
     fn add_island(&mut self, at: Option<(i32, i32)>) -> bool {
@@ -1137,16 +1163,16 @@ impl EditorView {
         self.loading = false;
         self.busy = busy_after_load(self.busy, replace);
         match r {
-            Err(_) => self.load_error = Some(transport_problem()),
+            Err(_) => self.load_error = Some(Problem::Transport),
             Ok(l) => {
                 self.load_error = None;
                 self.monitors = l.monitors;
                 match l.file {
                     Reply::Ok(gp) => self.adopt(gp, replace),
                     Reply::Remote(b) if is_readonly(&b) => {
-                        self.readonly = Some(remote_problem(&b));
+                        self.readonly = Some(Problem::Remote(b));
                     }
-                    Reply::Remote(b) => self.load_error = Some(remote_problem(&b)),
+                    Reply::Remote(b) => self.load_error = Some(Problem::Remote(b)),
                 }
             }
         }
@@ -1176,12 +1202,12 @@ impl EditorView {
                 self.hist.clear();
                 self.outside.clear();
                 if !replace && old_rev.is_some_and(|r| r != gp.revision) {
-                    self.notice = Some(t("editor.notice.reloaded_outside").into_owned());
+                    self.notice = Some(EditorNotice::ReloadedOutside);
                 }
             }
             Reload::Rebase => {
                 if old_rev.as_ref() != Some(&gp.revision) {
-                    self.notice = Some(t("editor.notice.rebased").into_owned());
+                    self.notice = Some(EditorNotice::Rebased);
                 }
                 self.outside = flagged;
             }
@@ -1229,14 +1255,14 @@ impl EditorView {
         match r {
             Ok(Reply::Ok(res)) => {
                 self.save_warnings = res.warnings;
-                self.notice = Some(t("editor.notice.saved").into_owned());
+                self.notice = Some(EditorNotice::Saved);
                 self.reload(true, window, cx);
             }
             // Never overwrite: the user picks in the conflict dialog; the draft stays.
             Ok(Reply::Remote(b)) if b.code == ErrorCode::RevisionConflict => self.conflict = true,
-            Ok(Reply::Remote(b)) if is_readonly(&b) => self.readonly = Some(remote_problem(&b)),
-            Ok(Reply::Remote(b)) => self.save_error = Some(remote_problem(&b)),
-            Err(_) => self.save_error = Some(transport_problem()),
+            Ok(Reply::Remote(b)) if is_readonly(&b) => self.readonly = Some(Problem::Remote(b)),
+            Ok(Reply::Remote(b)) => self.save_error = Some(Problem::Remote(b)),
+            Err(_) => self.save_error = Some(Problem::Transport),
         }
         cx.notify();
     }
@@ -1326,6 +1352,7 @@ fn muted(s: impl Into<SharedString>) -> Div {
 
 /// Error card: what happened in one sentence, an optional detail line and the small code.
 fn problem_banner(p: &Problem, detail: Option<String>, action: Option<Btn>) -> Div {
+    let (text, code) = (p.text(), p.code());
     card()
         .flex_row()
         .items_start()
@@ -1343,11 +1370,12 @@ fn problem_banner(p: &Problem, detail: Option<String>, action: Option<Btn>) -> D
                 .flex()
                 .flex_col()
                 .gap(SP_1)
-                .child(p.text.clone())
+                .child(div().child(text.clone()).test_text(text))
                 .when_some(detail, |d, x| d.child(muted(x)))
-                .child(
-                    muted(tf("editor.banner.code", &[("code", &p.code)])).font_features(tabular()),
-                ),
+                .child({
+                    let line = tf("editor.banner.code", &[("code", &code)]);
+                    muted(line.clone()).font_features(tabular()).test_text(line)
+                }),
         )
         .when_some(action, |d, a| d.child(a))
 }
@@ -1520,7 +1548,10 @@ impl Render for EditorView {
                             .items_center()
                             .gap(SP_3)
                             .child(badge(tr("editor.badge.ready"), BadgeKind::Ok))
-                            .child(div().flex_1().min_w_0().child(n.clone())),
+                            .child({
+                                let s = n.text();
+                                div().flex_1().min_w_0().child(s.clone()).test_text(s)
+                            }),
                     )
                     .children(self.save_warnings.iter().map(|w| {
                         div()
@@ -2258,6 +2289,7 @@ mod tests {
     use crate::i18n::{Locale, scoped_locale};
     use crate::ipc::ErrorCode;
     use crate::islands::{IslandRect, MonitorSel, Unit, presets};
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
 
     fn px(x: i32, y: i32, w: i32, h: i32) -> PxRect {
         PxRect { x, y, w, h }
@@ -2608,22 +2640,22 @@ mod tests {
     fn engine_errors_become_plain_sentences_with_their_code() {
         let _g = scoped_locale(Locale::En);
         let invalid = ErrorBody::new(ErrorCode::ProfileError, "invalid JSON: expected value");
-        let p = remote_problem(&invalid);
-        assert_eq!(p.code, "profile_error");
-        assert!(!p.text.contains("expected value"));
+        let p = Problem::Remote(invalid.clone());
+        assert_eq!(p.code(), "profile_error");
+        assert!(!p.text().contains("expected value"));
         assert!(is_readonly(&invalid));
         let newer = ErrorBody::new(ErrorCode::UnsupportedVersion, "version 9 not supported");
-        assert_eq!(remote_problem(&newer).code, "unsupported_version");
+        assert_eq!(Problem::Remote(newer.clone()).code(), "unsupported_version");
         assert!(is_readonly(&newer));
         let other = ErrorBody::new(ErrorCode::InvalidParams, "duplicate island");
         assert_eq!(
-            remote_problem(&other).text,
+            Problem::Remote(other.clone()).text(),
             "Shattered Islands did not understand the request."
         );
         assert!(!is_readonly(&other));
-        let down = transport_problem();
-        assert_eq!(down.code, "resident_unreachable");
-        assert!(!down.text.contains("os error"));
+        let down = Problem::Transport;
+        assert_eq!(down.code(), "resident_unreachable");
+        assert!(!down.text().contains("os error"));
     }
 
     #[test]
@@ -2657,5 +2689,129 @@ mod tests {
             assert_eq!(msgs.len(), cases.len());
             assert!(msgs.iter().all(|m| !m.starts_with("editor.")), "{msgs:?}");
         }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (gpui_kit::VisualTestContext, Entity<EditorView>) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(gpui_kit::px(800.), gpui_kit::px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| EditorView::new(w, cx))).unwrap()
+        });
+        (gpui_kit::VisualTestContext::from_window(win, cx), view)
+    }
+
+    /// Every text the last painted frame showed.
+    fn painted(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    }
+
+    fn repaint(cx: &mut gpui_kit::VisualTestContext, view: &Entity<EditorView>) {
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_load_problem_and_a_notice_follow_the_language(cx: &mut TestAppContext) {
+        let _g = scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            view.update(app, |v, _| {
+                v.load_error = Some(Problem::Transport);
+                v.notice = Some(EditorNotice::LayoutRemoved("my-layout".into()));
+            })
+        });
+        repaint(&mut cx, &view);
+        let en = (
+            t("editor.problem.transport").into_owned(),
+            tf("editor.notice.layout_removed", &[("id", &"my-layout")]),
+        );
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&en.0) && shown.contains(&en.1), "{shown:?}");
+        i18n::set_locale(Locale::Es);
+        repaint(&mut cx, &view);
+        let es = (
+            t("editor.problem.transport").into_owned(),
+            tf("editor.notice.layout_removed", &[("id", &"my-layout")]),
+        );
+        assert_ne!(en, es);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&es.0) && shown.contains(&es.1), "{shown:?}");
+        assert!(
+            !shown.contains(&en.0) && !shown.contains(&en.1),
+            "{shown:?}"
+        );
+        assert!(es.1.contains("my-layout"));
+    }
+
+    #[gpui_kit::test]
+    fn every_editor_notice_follows_the_language(cx: &mut TestAppContext) {
+        let _g = scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked();
+        let all = || {
+            [
+                EditorNotice::LayoutRemoved("a".into()),
+                EditorNotice::ReloadedOutside,
+                EditorNotice::Rebased,
+                EditorNotice::Saved,
+            ]
+        };
+        for n in all() {
+            i18n::set_locale(Locale::En);
+            let en = n.text();
+            cx.update(|_, app| view.update(app, |v, _| v.notice = Some(n.clone())));
+            repaint(&mut cx, &view);
+            assert!(painted(&mut cx).contains(&en), "{n:?}");
+            i18n::set_locale(Locale::Es);
+            let es = n.text();
+            assert_ne!(en, es, "{n:?}");
+            repaint(&mut cx, &view);
+            let shown = painted(&mut cx);
+            assert!(
+                shown.contains(&es) && !shown.contains(&en),
+                "{n:?}: {shown:?}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_save_error_follows_the_language(cx: &mut TestAppContext) {
+        let _g = scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            view.update(app, |v, _| {
+                v.save_error = Some(Problem::Remote(ErrorBody::new(
+                    ErrorCode::InvalidParams,
+                    "duplicate island",
+                )))
+            })
+        });
+        repaint(&mut cx, &view);
+        let en = i18n::error_sentence(ErrorCode::InvalidParams).into_owned();
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&en), "{shown:?}");
+        i18n::set_locale(Locale::Es);
+        repaint(&mut cx, &view);
+        let es = i18n::error_sentence(ErrorCode::InvalidParams).into_owned();
+        assert_ne!(en, es);
+        let code = tf("editor.banner.code", &[("code", &"invalid_params")]);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&es) && !shown.contains(&en), "{shown:?}");
+        assert!(shown.contains(&code), "{shown:?}");
+        assert!(!shown.iter().any(|s| s.contains("duplicate island")));
     }
 }

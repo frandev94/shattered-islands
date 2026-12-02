@@ -7,7 +7,7 @@
 //! form is open, a save runs, the file is read-only or nothing is loaded yet.
 
 use gpui_kit::AppContext as _;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -364,7 +364,8 @@ impl Render for IgnoreList {
                         .id("ignore-error")
                         .text_size(TEXT_SM)
                         .text_color(danger())
-                        .child(m)
+                        .child(m.clone())
+                        .test_text(m)
                         .test_support(),
                 )
             })
@@ -602,5 +603,31 @@ mod tests {
                 Some("Remove (empty entry)".to_owned()),
             ]
         );
+    }
+
+    fn painted_texts(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn an_input_error_is_painted_in_the_language_current_at_render(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.update(|_, app| view.update(app, |v, cx| v.add(cx))); // blank inputs: InputError::Empty
+        cx.run_until_parked();
+        let en = InputError::Empty.text();
+        assert!(painted_texts(&mut cx).contains(&en));
+        i18n::set_locale(Locale::Es);
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        let es = InputError::Empty.text();
+        assert_ne!(en, es);
+        let shown = painted_texts(&mut cx);
+        assert!(shown.contains(&es) && !shown.contains(&en), "{shown:?}");
     }
 }

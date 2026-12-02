@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::searchable_list::SearchableVec;
@@ -643,7 +644,8 @@ pub struct DiagnoseView {
     selected_marker: Option<usize>,
     hovered_marker: Option<usize>,
     chart_focus: FocusHandle,
-    notice: Option<String>,
+    /// The "copied" line is showing; phrased when drawn so a language switch re-translates it (#94).
+    copied: bool,
     last_render: Option<Instant>,
     _subs: Vec<Subscription>,
 }
@@ -700,7 +702,7 @@ impl DiagnoseView {
             selected_marker: None,
             hovered_marker: None,
             chart_focus: cx.focus_handle(),
-            notice: None,
+            copied: false,
             last_render: None,
             _subs: subs,
         }
@@ -800,7 +802,7 @@ impl DiagnoseView {
             started: Instant::now(),
             observe_ms,
         };
-        self.notice = None;
+        self.copied = false;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -1154,7 +1156,7 @@ impl DiagnoseView {
                             tr("diagnose.btn.copy"),
                             cx.listener(move |t, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
-                                t.notice = Some(i18n::t("diagnose.copied").into_owned());
+                                t.copied = true;
                                 cx.notify();
                             }),
                         )
@@ -1175,8 +1177,15 @@ impl DiagnoseView {
                         ))
                     }),
             )
-            .when_some(self.notice.clone(), |d, n| {
-                d.child(div().text_size(TEXT_SM).text_color(text_muted()).child(n))
+            .when(self.copied, |d| {
+                let s = i18n::t("diagnose.copied").into_owned();
+                d.child(
+                    div()
+                        .text_size(TEXT_SM)
+                        .text_color(text_muted())
+                        .child(s.clone())
+                        .test_text(s),
+                )
             })
     }
 
@@ -1562,6 +1571,7 @@ impl Render for DiagnoseView {
 mod tests {
     use super::*;
     use crate::i18n::{Locale, scoped_locale};
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
@@ -2226,5 +2236,63 @@ mod tests {
         // another window selected since, or a different process: no title, never a wrong one
         assert_eq!(diagnosed_title(&wins, Some(2), "game.exe"), None);
         assert_eq!(diagnosed_title(&wins, None, "game.exe"), None);
+    }
+
+    fn open(cx: &mut TestAppContext) -> (gpui_kit::VisualTestContext, Entity<DiagnoseView>) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(gpui_kit::px(800.), gpui_kit::px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| DiagnoseView::new(w, cx))).unwrap()
+        });
+        (gpui_kit::VisualTestContext::from_window(win, cx), view)
+    }
+
+    /// Every text the last painted frame showed.
+    fn painted(cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_copied_notice_follows_the_language(cx: &mut TestAppContext) {
+        let _g = scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked();
+        let ok = Latencies {
+            style: Some(10.0),
+            rect: Some(10.0),
+        };
+        cx.update(|_, app| {
+            view.update(app, |v, cx| {
+                v.run = Run::Done(Box::new(Report::new(
+                    result(Verdict::Accepted, ok, vec![]),
+                    3000,
+                    None,
+                )));
+                v.copied = true;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let en = i18n::t("diagnose.copied").into_owned();
+        assert!(painted(&mut cx).contains(&en));
+        i18n::set_locale(Locale::Es);
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        let es = i18n::t("diagnose.copied").into_owned();
+        assert_ne!(en, es);
+        let shown = painted(&mut cx);
+        assert!(shown.contains(&es) && !shown.contains(&en), "{shown:?}");
     }
 }

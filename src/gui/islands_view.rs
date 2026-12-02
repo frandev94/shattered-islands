@@ -26,8 +26,8 @@ use super::theme::{
     empty_state, primary_button, raised, secondary_button, section_header, tabular, text,
     text_muted,
 };
-use super::windows_view::{ActionResult, Msg, describe, sort_windows, truncate_chars};
-use super::{Reply, call, failure_msg, failure_text, get, layout_label, lift, notice_view};
+use super::windows_view::{ActionNotice, ActionResult, sort_windows, truncate_chars};
+use super::{Reply, call, failure_text, get, layout_label, lift, notice_view};
 use crate::i18n::{self, Locale};
 use crate::ipc::pipe::Client;
 use crate::ipc::{
@@ -238,7 +238,7 @@ pub struct IslandsView {
     picker_open: bool,
     picker_sel: Option<isize>,
     search: Entity<InputState>,
-    notice: Option<Msg>,
+    notice: Option<ActionNotice>,
     notice_gen: u64,
     last_render: Instant,
     /// Language the search placeholder was last set for.
@@ -384,15 +384,15 @@ impl IslandsView {
                     self.picker_open = false;
                     self.picker_sel = None;
                 }
-                describe(&res)
+                ActionNotice::Done(res)
             }
-            Err(f) => failure_msg(&f),
+            Err(f) => ActionNotice::Failed(f),
         };
         self.set_notice(msg, cx);
         self.refresh(cx);
     }
 
-    fn set_notice(&mut self, m: Msg, cx: &mut Context<Self>) {
+    fn set_notice(&mut self, m: ActionNotice, cx: &mut Context<Self>) {
         self.notice = Some(m);
         self.notice_gen += 1;
         let gen_ = self.notice_gen;
@@ -432,7 +432,7 @@ impl IslandsView {
     // -------------------------------------------------------------- pieces
 
     fn notice_view(&self) -> Option<impl IntoElement + use<>> {
-        self.notice.as_ref().map(notice_view)
+        self.notice.as_ref().map(|n| notice_view(&n.msg()))
     }
 
     fn error_card(&self, f: &Failure, cx: &mut Context<Self>) -> AnyElement {
@@ -1166,5 +1166,77 @@ mod tests {
             monitor_legend(&mon(0, "d", true)),
             "Monitor 1 · 1920×1080 px · primary"
         );
+    }
+
+    use gpui_kit::{Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, size};
+
+    fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<IslandsView>) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| IslandsView::new(w, cx))).unwrap()
+        });
+        (VisualTestContext::from_window(win, cx), view)
+    }
+
+    /// Text of the last painted frame.
+    fn painted(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    }
+
+    fn repaint(cx: &mut VisualTestContext, view: &Entity<IslandsView>) {
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_place_notice_follows_the_language(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.run_until_parked(); // the initial load finishes (it fails: no resident)
+        let result = || {
+            ActionNotice::Done(ActionResult::Place(ApplyResult {
+                applied: true,
+                reason: None,
+                hwnd: 7,
+                target: Rect::default(),
+                r#final: Rect::default(),
+                settled: true,
+                warnings: vec![crate::profiles::Warning {
+                    code: "fights_back".into(),
+                    data: serde_json::Value::Null,
+                }],
+            }))
+        };
+        cx.update(|_, app| view.update(app, |v, _| v.notice = Some(result())));
+        repaint(&mut cx, &view);
+        let en = [
+            i18n::t("windows.result.placed_warnings").into_owned(),
+            i18n::t("windows.warning.fights_back_unknown").into_owned(),
+        ];
+        let shown = painted(&mut cx);
+        assert!(en.iter().all(|s| shown.contains(s)), "{shown:?}");
+
+        i18n::set_locale(Locale::Es);
+        repaint(&mut cx, &view);
+        let es = [
+            i18n::t("windows.result.placed_warnings").into_owned(),
+            i18n::t("windows.warning.fights_back_unknown").into_owned(),
+        ];
+        let shown = painted(&mut cx);
+        assert!(es.iter().all(|s| shown.contains(s)), "{shown:?}");
+        assert!(en.iter().all(|s| !shown.contains(s)), "{shown:?}");
     }
 }
