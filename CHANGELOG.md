@@ -2,6 +2,16 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.4] - 2026-12-02
+
+### 🐛 Bug Fixes
+
+- *(engine)* Record the trimmed mouse clip once, salvage it from a broken state file and poll it while held
+
+### 🧪 Testing
+
+- *(e2e)* Start the edge-crossing clip window inside the screen
+
 ## [0.3.3] - 2026-11-30
 
 ### 🐛 Bug Fixes
