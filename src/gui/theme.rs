@@ -315,12 +315,19 @@ pub struct Btn {
     kind: BtnKind,
     icon: Option<IconName>,
     disabled: bool,
+    aria_label: Option<SharedString>,
     on_click: ClickHandler,
 }
 
 impl Btn {
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The name a screen reader reads, when the visible label is not enough.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
         self
     }
 
@@ -356,6 +363,7 @@ impl RenderOnce for Btn {
             .text_size(TEXT_MD)
             .font_weight(FontWeight::MEDIUM)
             .shadow(shadows)
+            .when_some(self.aria_label, |d, l| d.aria_label(l))
             .when_some(self.icon, |d, icon| d.child(Icon::new(icon).small()))
             .child(self.label)
             .when(self.disabled, |d| d.opacity(0.45).cursor_default())
@@ -385,6 +393,7 @@ fn button(
         kind,
         icon: None,
         disabled: false,
+        aria_label: None,
         on_click: Box::new(on_click),
     }
 }

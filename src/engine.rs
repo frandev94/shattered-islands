@@ -1043,7 +1043,9 @@ impl Engine {
         ) else {
             return;
         };
-        // A profile is not enough: an ignored window (built-in or user list) is left alone.
+        // Defence in depth: apply_window refuses ignored windows too, but returning here also
+        // keeps a failed plan or Win32 read of an ignored window out of the tray's failure note
+        // (remember_auto_failure).
         if profiles::is_ignored(&self.profiles.ignore, &name, &win32::window_class(h)) {
             return;
         }
