@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.6] - 2026-12-02
+
+### 🐛 Bug Fixes
+
+- *(panel)* Translate the remaining notices when they are shown
+
 ## [0.3.5] - 2026-12-02
 
 ### 🐛 Bug Fixes

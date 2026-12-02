@@ -1,17 +1,17 @@
 {
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Forces game windows into borderless fullscreen, with per-game profiles and islands for multi-monitor layouts.",
   "homepage": "https://github.com/frandev94/shattered-islands",
   "license": "MIT",
   "architecture": {
     "64bit": {
       "url": [
-        "https://github.com/frandev94/shattered-islands/releases/download/v0.3.5/shattered-islands.exe",
-        "https://github.com/frandev94/shattered-islands/releases/download/v0.3.5/shattered-islands-gui.exe"
+        "https://github.com/frandev94/shattered-islands/releases/download/v0.3.6/shattered-islands.exe",
+        "https://github.com/frandev94/shattered-islands/releases/download/v0.3.6/shattered-islands-gui.exe"
       ],
       "hash": [
-        "d995f236699ad5b04c063495cdccaa075af947be20c4ea463a1b856667a1fdf0",
-        "8a8a9c054a120a5b4c5bebca71cd5a26f6ec1d5036ed25c8687be0e99981a2e4"
+        "b0d639fa86cb146e17ca438a4e6ac84a4bbc9c4df48b3977f98ab834563d4154",
+        "18cd0de96bb81b667af095b6e93c502daaa9dacc8f9ad8cc54df7351020ca6a6"
       ]
     }
   },
