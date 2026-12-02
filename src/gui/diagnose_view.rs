@@ -549,6 +549,7 @@ type Choices = SearchableVec<Choice>;
 fn window_choices(all: &[WindowInfo]) -> Vec<Choice> {
     let mut v: Vec<WindowInfo> = visible_windows(all, false, "", false)
         .into_iter()
+        .filter(|w| !w.ignored) // Diagnose refuses them (excluded_process)
         .cloned()
         .collect();
     sort_windows(&mut v);
@@ -2188,6 +2189,31 @@ mod tests {
             ignored: false,
             island: None,
         }
+    }
+
+    /// An ignored window (also a managed one) can only end in `excluded_process`: not offered.
+    #[test]
+    fn window_choices_leave_out_ignored_windows() {
+        let mut ignored = info(2, "ign.exe", "Ignored");
+        ignored.ignored = true;
+        let mut ignored_managed = info(3, "ign2.exe", "Ignored and managed");
+        ignored_managed.ignored = true;
+        ignored_managed.managed = true;
+        let mut elevated = info(4, "admin.exe", "Admin");
+        elevated.elevated = Some(true);
+        let wins = [
+            info(1, "game.exe", "Menu"),
+            ignored,
+            ignored_managed,
+            elevated,
+        ];
+        let got: Vec<(String, bool)> = window_choices(&wins)
+            .into_iter()
+            .map(|c| (c.value.to_string(), c.disabled))
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.contains(&("1".into(), false)), "{got:?}");
+        assert!(got.contains(&("4".into(), true)), "{got:?}");
     }
 
     #[test]

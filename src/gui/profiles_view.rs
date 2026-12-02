@@ -30,7 +30,8 @@ use crate::ipc::{
 };
 use crate::islands::{Layout, Size, canonical_ref, merged_layouts};
 use crate::profiles::{
-    IgnoreEntry, MonitorChoice, Profile, ProfileKey, Warning, find, is_excluded, title_regex_ok,
+    IgnoreEntry, IgnoreKey, MonitorChoice, Profile, ProfileKey, Warning, find, is_excluded,
+    title_regex_ok,
 };
 use crate::window_state::Offsets;
 
@@ -431,6 +432,18 @@ pub fn island_options(layouts: &[Layout], known: &[String], current: Option<&str
         }
     }
     v
+}
+
+/// Whether one of the user's ignore entries names `process` (file name, case and spaces
+/// normalized as the engine matches), so a profile for it never applies.
+fn process_ignored(ignore: &[IgnoreEntry], process: &str) -> bool {
+    IgnoreKey::new(Some(process), None)
+        .process
+        .is_some_and(|p| {
+            ignore
+                .iter()
+                .any(|e| IgnoreKey::of(e).process.as_ref() == Some(&p))
+        })
 }
 
 /// Process-name suggestions from the open windows: unique (case-insensitive), not excluded, not
@@ -1860,6 +1873,19 @@ impl ProfilesView {
             Input::new(&e.process).disabled(e.original.is_some()),
             err_of(Field::Process).as_deref(),
         )
+        .when(process_ignored(&d.ignore, &form.process), |f| {
+            f.child(
+                div()
+                    .id("process-ignored")
+                    .text_size(TEXT_SM)
+                    .text_color(warn())
+                    .child(i18n::tf(
+                        "profiles.editor.process_ignored",
+                        &[("process", &form.process.trim())],
+                    ))
+                    .test_support(),
+            )
+        })
         .when(!sugg.is_empty(), |f| {
             f.child(
                 div()
@@ -3863,6 +3889,56 @@ mod tests {
         click(&mut cx, "rule-regex");
         let kind = cx.update(|_, app| view.read(app).editor.as_ref().map(|e| e.rule_kind));
         assert_eq!(kind, Some(RuleKind::Regex));
+    }
+
+    fn ignoring(process: Option<&str>, class: Option<&str>) -> IgnoreEntry {
+        IgnoreEntry {
+            process: process.map(str::to_owned),
+            class: class.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn process_ignored_matches_the_user_list_by_process() {
+        let by_process = [ignoring(Some("game.exe"), None)];
+        assert!(process_ignored(&by_process, "Game.EXE "));
+        assert!(process_ignored(
+            &[ignoring(Some("C:\\g\\game.exe"), Some("X"))],
+            "Game.EXE "
+        ));
+        assert!(!process_ignored(&[ignoring(None, Some("X"))], "game.exe"));
+        assert!(!process_ignored(&[ignoring(None, None)], "game.exe"));
+        assert!(!process_ignored(&by_process, "other.exe"));
+        assert!(!process_ignored(&by_process, "  "));
+        assert!(!process_ignored(&[ignoring(None, None)], ""));
+    }
+
+    /// The editor of `game.exe` with this user ignore list.
+    fn editor_with_ignore(cx: &mut TestAppContext, ignore: Vec<IgnoreEntry>) -> VisualTestContext {
+        let (mut cx, view) = open_view(cx);
+        cx.run_until_parked();
+        let mut data = loaded(0, "r1");
+        if let Ok(Reply::Ok(d)) = &mut data {
+            d.ignore = ignore;
+        }
+        cx.update(|_, app| view.update(app, |v, cx| v.apply_load(data, cx)));
+        click(&mut cx, "edit-0");
+        cx
+    }
+
+    #[gpui_kit::test]
+    fn the_editor_warns_about_an_ignored_process(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let mut named = editor_with_ignore(cx, vec![ignoring(Some("game.exe"), None)]);
+        assert!(element(&mut named, "process-ignored").is_some_and(|e| e.visible()));
+    }
+
+    #[gpui_kit::test]
+    fn the_editor_does_not_warn_about_a_class_only_entry(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let mut class_only = editor_with_ignore(cx, vec![ignoring(None, Some("X"))]);
+        assert!(element(&mut class_only, "process-ignored").is_none());
     }
 
     /// `loaded`-like data with these ignore entries and no profiles.

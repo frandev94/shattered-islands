@@ -114,7 +114,7 @@ pub fn entry_label(e: &IgnoreEntry) -> String {
             "profiles.ignore.label_both",
             &[("process", &p), ("class", &c)],
         ),
-        (None, None) => String::new(),
+        (None, None) => i18n::t("profiles.ignore.label_empty").into_owned(),
     }
 }
 
@@ -175,7 +175,12 @@ impl IgnoreList {
 
     /// The saved list, as the last load saw it.
     pub fn set_entries(&mut self, entries: Vec<IgnoreEntry>, cx: &mut Context<Self>) {
-        self.entries = entries;
+        // The panel polls a reload every 5 s: only a changed list outdates the errors.
+        if self.entries != entries {
+            self.entries = entries;
+            self.error = None;
+            self.call_error = None;
+        }
         cx.notify();
     }
 
@@ -295,6 +300,10 @@ impl Render for IgnoreList {
                             }),
                         )
                         .icon(IconName::Delete)
+                        .aria_label(i18n::tf(
+                            "profiles.ignore.remove_named",
+                            &[("entry", &entry_label(e))],
+                        ))
                         .disabled(off),
                     )
                     .test_support(),
@@ -461,8 +470,16 @@ mod tests {
             entry_label(&entry(Some("g.exe"), Some("X"))),
             "g.exe · class X"
         );
+        for blank in [entry(None, None), entry(Some("  "), Some(""))] {
+            assert_eq!(entry_label(&blank), "(empty entry)");
+        }
         i18n::set_locale(Locale::Es);
         assert_eq!(entry_label(&entry(None, Some("X"))), "clase X");
+        for blank in [entry(None, None), entry(Some("  "), Some(""))] {
+            let label = entry_label(&blank);
+            assert_ne!(label, "(empty entry)");
+            assert_eq!(label, i18n::t("profiles.ignore.label_empty"));
+        }
     }
 
     use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
@@ -495,5 +512,95 @@ mod tests {
         let es = shown(&mut cx).expect("call error shown");
         assert_ne!(en, es, "the error follows the language");
         assert_eq!(es, i18n::t("common.error.resident_unreachable"));
+    }
+
+    fn open(cx: &mut TestAppContext) -> (gpui_kit::VisualTestContext, Entity<IgnoreList>) {
+        let (win, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::gui::theme::install(cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(opts, cx, |w, cx| cx.new(|cx| IgnoreList::new(w, cx))).unwrap()
+        });
+        (gpui_kit::VisualTestContext::from_window(win, cx), view)
+    }
+
+    fn painted(cx: &mut gpui_kit::VisualTestContext, id: &'static str) -> bool {
+        cx.update(|w, _| gpui_kit::base::test_support::find(w, &[], &id.into()).is_some())
+    }
+
+    /// A reload that changes the list replaces what the errors were about: neither stays painted.
+    #[gpui_kit::test]
+    fn a_reload_that_changes_the_list_clears_both_errors(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.update(|_, app| {
+            view.update(app, |v, cx| {
+                v.add(cx); // blank inputs: InputError::Empty
+                v.send(add_params(entry(Some("game.exe"), None)), true, cx); // no resident
+            })
+        });
+        cx.run_until_parked();
+        assert!(painted(&mut cx, "ignore-error"));
+        assert!(painted(&mut cx, "ignore-call-error"));
+        let changed = vec![entry(Some("game.exe"), None)];
+        cx.update(|_, app| view.update(app, |v, cx| v.set_entries(changed, cx)));
+        cx.run_until_parked();
+        assert!(!painted(&mut cx, "ignore-error"));
+        assert!(!painted(&mut cx, "ignore-call-error"));
+    }
+
+    /// The panel polls a reload every 5 s: an unchanged list must not wipe a still-valid error.
+    #[gpui_kit::test]
+    fn a_reload_of_the_same_list_keeps_both_errors(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        cx.update(|_, app| {
+            view.update(app, |v, cx| {
+                v.add(cx);
+                v.send(add_params(entry(Some("game.exe"), None)), true, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, app| view.update(app, |v, cx| v.set_entries(vec![], cx)));
+        cx.run_until_parked();
+        assert!(painted(&mut cx, "ignore-error"));
+        assert!(painted(&mut cx, "ignore-call-error"));
+    }
+
+    /// Three Remove buttons read as three different names.
+    #[gpui_kit::test]
+    fn each_remove_button_names_its_entry(cx: &mut TestAppContext) {
+        let _g = i18n::scoped_locale(Locale::En);
+        let (mut cx, view) = open(cx);
+        let entries = vec![
+            entry(Some("game.exe"), None),
+            entry(None, Some("X")),
+            entry(None, None),
+        ];
+        cx.update(|_, app| view.update(app, |v, cx| v.set_entries(entries, cx)));
+        cx.run_until_parked();
+        let ids: [&'static str; 3] = ["ignore-remove-0", "ignore-remove-1", "ignore-remove-2"];
+        let names: Vec<Option<String>> = ids
+            .iter()
+            .map(|id| {
+                let snap =
+                    cx.update(|w, _| gpui_kit::base::test_support::find(w, &[], &(*id).into()));
+                snap.and_then(|s| s.label().map(|l| l.to_string()))
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                Some("Remove game.exe".to_owned()),
+                Some("Remove class X".to_owned()),
+                Some("Remove (empty entry)".to_owned()),
+            ]
+        );
     }
 }
