@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.5] - 2026-12-02
+
+### 🐛 Bug Fixes
+
+- *(panel)* Ignore list polish
+
 ## [0.3.4] - 2026-12-02
 
 ### 🐛 Bug Fixes
